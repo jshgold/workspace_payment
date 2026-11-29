@@ -4,6 +4,7 @@ build/
 !gradle/wrapper/gradle-wrapper.jar
 !**/src/main/**/build/
 !**/src/test/**/build/
+.claude
 
 ### STS ###
 .apt_generated
@@ -41,4 +42,6 @@ code-review
 .tokensave
 server.log
 front.log
-
+resume-material.md
+resume-material-explained.md
+backup
