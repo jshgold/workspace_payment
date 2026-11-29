@@ -2,6 +2,7 @@ package com.payment.payment.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.time.Duration;
 import java.util.List;
@@ -119,6 +120,11 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_DECLINED));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+        Payment payment = payment(order);
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.PAYMENT_DECLINED.name());
+        assertThat(stock(product)).as("거절 시 결제 시작에서 차감한 재고를 복구한다").isEqualTo(5);
     }
 
     @Test
@@ -139,6 +145,10 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
                 .as("첫 호출 + 같은 PG 멱등키로 재시도 1번(4-5). 클라이언트의 같은 키 재요청은 PG를 부르지 않는다")
                 .isEqualTo(2);
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYMENT_UNKNOWN);
+        Payment payment = payment(order);
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.UNKNOWN);
+        assertThat(payment.getFailureCode()).isNull();
+        assertThat(stock(product)).as("결과를 모르는 동안 재고를 쥐고 있다").isEqualTo(5 - QUANTITY);
     }
 
     @Test
@@ -156,6 +166,9 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
         assertThat(orderStatus(second)).isEqualTo(OrderStatus.PENDING);
+        assertThat(paymentRepository.findByOrderId(second.getId())).as("두 번째 주문에는 결제 시도가 생기지 않는다").isEmpty();
+        assertThat(orderStatus(first)).isEqualTo(OrderStatus.PAID);
+        assertThat(payment(first).getStatus()).isEqualTo(PaymentStatus.APPROVED);
     }
 
     @Test
@@ -217,6 +230,34 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
     }
 
     @Test
+    @DisplayName("재고 부족으로 끝난 주문을 같은 키로 다시 보내면 같은 실패(STOCK_NOT_AVAILABLE)를, 새 키로 보내면 '결제할 수 없는 주문'을 받고 PG는 한 번도 부르지 않는다")
+    void retryAfterStockShortage() {
+        // given: 주문 생성 뒤 다른 주문이 재고를 가져가 결제 시점에 재고 1, 주문 수량 2
+        Product product = saveProduct(5);
+        Order order = saveOrder(product);
+        setStock(product, 1);
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE));
+
+        // when
+        Throwable sameKey = catchThrowable(
+                () -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"));
+        Throwable newKey = catchThrowable(
+                () -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2"));
+
+        // then
+        assertThat(sameKey).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE));
+        assertThat(newKey).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.ORDER_NOT_PAYABLE));
+        assertThat(fakePaymentClient.approveCallCount()).isZero();
+        assertThat(paymentRepository.count()).as("새 키 요청은 시도로 기록하지 않는다").isEqualTo(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+        assertThat(stock(product)).isEqualTo(1);
+    }
+
+    @Test
     @Tag("concurrency")
     @DisplayName("같은 주문에 같은 키로 10번 동시에 요청하면 PG는 1번만 호출되고 결제 기록은 1개이며 재고는 한 번만 차감된다")
     void concurrentRequestsWithSameKey() throws InterruptedException {
@@ -235,9 +276,10 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
                 strategyName(), THREAD_COUNT, succeeded, inProgress,
                 THREAD_COUNT - succeeded - inProgress, fakePaymentClient.approveCallCount());
         assertThat(succeeded + inProgress).as("성공 또는 '처리 중' 외의 결과는 없어야 한다").isEqualTo(THREAD_COUNT);
-        assertThat(succeeded).isGreaterThanOrEqualTo(1);
+        assertThat(succeeded).as("첫 요청과 replay를 받은 요청이 성공한다").isGreaterThanOrEqualTo(1);
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
         assertThat(paymentRepository.count()).isEqualTo(1);
+        assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.APPROVED);
         assertThat(stock(product)).isEqualTo(5 - QUANTITY);
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
     }
@@ -307,6 +349,16 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
 
     private int stock(Product product) {
         return productRepository.findById(product.getId()).orElseThrow().getStock();
+    }
+
+    private Payment payment(Order order) {
+        return paymentRepository.findByOrderId(order.getId()).orElseThrow();
+    }
+
+    private void setStock(Product product, int stock) {
+        Product found = productRepository.findById(product.getId()).orElseThrow();
+        found.update(found.getName(), found.getPrice(), stock);
+        productRepository.save(found);
     }
 
     private OrderStatus orderStatus(Order order) {

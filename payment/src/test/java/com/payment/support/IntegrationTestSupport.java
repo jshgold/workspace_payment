@@ -1,5 +1,9 @@
 package com.payment.support;
 
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.test.context.ActiveProfiles;
@@ -23,5 +27,13 @@ public abstract class IntegrationTestSupport {
 
     static {
         MYSQL.start();
+    }
+
+    /**
+     * 진단용 root 커넥션. 앱 계정({@code test})은 {@code performance_schema}(락 대기 목록 등)를 읽을 권한이 없다.
+     * 데이터를 바꾸는 데는 쓰지 않는다. (Testcontainers는 root 비밀번호를 앱 계정 비밀번호와 같게 둔다)
+     */
+    protected static Connection rootConnection() throws SQLException {
+        return DriverManager.getConnection(MYSQL.getJdbcUrl(), "root", MYSQL.getPassword());
     }
 }

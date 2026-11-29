@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
@@ -118,7 +119,9 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
 
             // when: 결제 시작은 커밋 전 값(재고 1)을 보고 락 전 조회를 통과해 상품 행 락 줄에 선다
             future = CompletableFuture.supplyAsync(() -> stateService.startPaying(command(order)), executor);
-            Thread.sleep(500);
+            assertThat(awaitLockWait(Duration.ofSeconds(5)))
+                    .as("결제 시작이 InnoDB 락 대기 목록에 올라와야 한다")
+                    .isTrue();
             assertThat(future)
                     .as("락 전 조회를 통과했다면 상품 행 락을 기다리고 있어야 한다")
                     .isNotDone();
@@ -131,7 +134,28 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
         executor.shutdown();
         assertThat(result).isEqualTo(new StartPayingResult.Rejected(ErrorCode.STOCK_NOT_AVAILABLE));
         assertThat(orderStatus(order)).isEqualTo("FAILED");
+        assertThat(jdbcTemplate.queryForMap("SELECT status, failure_code FROM payment WHERE order_id = ?", order.getId()))
+                .as("락을 잡은 뒤 거절해도 실패 시도가 기록된다")
+                .containsEntry("status", "FAILED")
+                .containsEntry("failure_code", ErrorCode.STOCK_NOT_AVAILABLE.name());
         assertThat(stock(product)).as("초과 판매가 없어야 한다").isZero();
+    }
+
+    /** 고정 sleep 대신, 다른 트랜잭션이 행 락을 기다리는 상태가 될 때까지 폴링한다. */
+    private boolean awaitLockWait(Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        try (Connection root = rootConnection();
+             PreparedStatement ps = root.prepareStatement("SELECT COUNT(*) FROM performance_schema.data_lock_waits")) {
+            while (System.nanoTime() < deadline) {
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (rs.next() && rs.getInt(1) > 0) {
+                        return true;
+                    }
+                }
+                Thread.sleep(20);
+            }
+        }
+        return false;
     }
 
     private StartPayingCommand command(Order order) {
