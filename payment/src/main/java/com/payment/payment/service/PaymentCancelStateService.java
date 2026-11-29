@@ -82,9 +82,10 @@ public class PaymentCancelStateService {
         order.markCanceled();
         payment.cancel();
 
-        Product product = productRepository.findByIdForUpdate(order.getProductId())
+        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        Product product = productRepository.findByIdForUpdate(order.getItems().getFirst().getProductId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-        product.increaseStock(order.getQuantity());
+        product.increaseStock(order.getItems().getFirst().getQuantity());
 
         return PaymentResponse.of(order, payment);
     }

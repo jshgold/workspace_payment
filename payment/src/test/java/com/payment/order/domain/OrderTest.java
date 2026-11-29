@@ -2,7 +2,12 @@ package com.payment.order.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
+import java.util.List;
+import java.util.stream.IntStream;
+
+import com.payment.common.exception.ErrorCode;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductStatus;
 
@@ -13,106 +18,203 @@ import org.springframework.test.util.ReflectionTestUtils;
 class OrderTest {
 
     private Product product(int stock) {
-        Product product = Product.create("키보드", 10_000, stock);
-        ReflectionTestUtils.setField(product, "id", 7L);
+        return product(7L, 10_000, stock);
+    }
+
+    private Product product(long id, long price, int stock) {
+        Product product = Product.create("상품" + id, price, stock);
+        ReflectionTestUtils.setField(product, "id", id);
         return product;
     }
 
+    private Order pendingOrder() {
+        return Order.create(1L, List.of(new OrderLine(product(5), 1)));
+    }
+
     @Test
-    @DisplayName("판매중이고 재고가 충분하면 PENDING 주문이 만들어지고 금액은 가격×수량으로 서버가 계산한다")
-    void createSuccess() {
+    @DisplayName("판매중이고 재고가 충분한 상품 2개(1만원×3, 3천원×2)를 주문하면 PENDING 주문과 NOT_CANCELED 항목 2개가 만들어지고, 금액은 단가×수량의 합 3만6천원이다")
+    void createWithMultipleItems() {
         // given
-        Product product = product(5);
+        Product keyboard = product(7L, 10_000, 5);
+        Product mouse = product(8L, 3_000, 5);
 
         // when
-        Order order = Order.create(1L, product, 3);
+        Order order = Order.create(1L, List.of(new OrderLine(keyboard, 3), new OrderLine(mouse, 2)));
 
         // then
         assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
-        assertThat(order.getTotalPrice()).isEqualTo(30_000L);
-        assertThat(order.getProductId()).isEqualTo(7L);
-        assertThat(order.getQuantity()).isEqualTo(3);
+        assertThat(order.getTotalPrice()).isEqualTo(36_000L);
+        assertThat(order.getItems())
+                .extracting(OrderItem::getProductId, OrderItem::getQuantity, OrderItem::getUnitPrice,
+                        OrderItem::getCancelStatus, OrderItem::getOrder)
+                .containsExactly(
+                        tuple(7L, 3, 10_000L, OrderItemCancelStatus.NOT_CANCELED, order),
+                        tuple(8L, 2, 3_000L, OrderItemCancelStatus.NOT_CANCELED, order));
     }
 
     @Test
     @DisplayName("주문을 만들어도 상품 재고는 차감되지 않는다")
     void createDoesNotDeductStock() {
         // given
-        Product product = product(5);
+        Product keyboard = product(7L, 10_000, 5);
+        Product mouse = product(8L, 3_000, 2);
 
         // when
-        Order.create(1L, product, 5);
+        Order.create(1L, List.of(new OrderLine(keyboard, 5), new OrderLine(mouse, 2)));
 
         // then
-        assertThat(product.getStock()).isEqualTo(5);
+        assertThat(keyboard.getStock()).isEqualTo(5);
+        assertThat(mouse.getStock()).isEqualTo(2);
     }
 
     @Test
-    @DisplayName("재고보다 많이 주문하면 IllegalStateException이 발생한다")
-    void createFailsWhenStockShort() {
+    @DisplayName("항목 단가는 주문 생성 시점의 상품 가격이라, 생성 후 상품 가격이 바뀌어도 단가와 주문 금액은 그대로다")
+    void unitPriceIsFixedAtCreation() {
         // given
-        Product product = product(2);
+        Product keyboard = product(7L, 10_000, 5);
+        Order order = Order.create(1L, List.of(new OrderLine(keyboard, 2)));
+
+        // when
+        keyboard.update("키보드", 15_000, 5);
+
+        // then
+        assertThat(order.getItems().getFirst().getUnitPrice()).isEqualTo(10_000L);
+        assertThat(order.getTotalPrice()).isEqualTo(20_000L);
+    }
+
+    @Test
+    @DisplayName("상품 4개 중 재고 부족(재고 2에 3개)·품절·판매중지 3개가 섞이면 첫 상품에서 끊지 않고 3개를 모두 담아 STOCK_NOT_AVAILABLE로 거절한다")
+    void createCollectsAllShortages() {
+        // given
+        Product enough = product(7L, 10_000, 5);
+        Product shortStock = product(8L, 3_000, 2);
+        Product soldOut = product(9L, 5_000, 0);
+        Product stopped = product(10L, 5_000, 5);
+        stopped.changeStatus(ProductStatus.STOPPED);
+        List<OrderLine> lines = List.of(
+                new OrderLine(enough, 1),
+                new OrderLine(shortStock, 3),
+                new OrderLine(soldOut, 1),
+                new OrderLine(stopped, 2));
 
         // when // then
-        assertThatThrownBy(() -> Order.create(1L, product, 3))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("재고가 부족합니다");
+        assertThatThrownBy(() -> Order.create(1L, lines))
+                .isInstanceOfSatisfying(StockShortageException.class, e -> {
+                    assertThat(e.getErrorCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE);
+                    assertThat(e.getShortages()).containsExactly(
+                            new StockShortage(8L, 3, 2, StockShortageReason.OUT_OF_STOCK),
+                            new StockShortage(9L, 1, 0, StockShortageReason.NOT_ON_SALE),
+                            new StockShortage(10L, 2, 5, StockShortageReason.NOT_ON_SALE));
+                });
     }
 
     @Test
-    @DisplayName("품절 상품은 주문할 수 없다")
-    void createFailsWhenSoldOut() {
+    @DisplayName("소프트 삭제된 상품은 재고가 있어도 NOT_ON_SALE로 품절 목록에 담긴다")
+    void deletedProductIsNotOnSale() {
         // given
-        Product product = product(0);
+        Product deleted = product(7L, 10_000, 5);
+        deleted.delete();
 
         // when // then
-        assertThat(product.getStatus()).isEqualTo(ProductStatus.SOLD_OUT);
-        assertThatThrownBy(() -> Order.create(1L, product, 1))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("판매중인 상품이 아닙니다");
+        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(deleted, 1))))
+                .isInstanceOfSatisfying(StockShortageException.class, e -> assertThat(e.getShortages())
+                        .containsExactly(new StockShortage(7L, 1, 5, StockShortageReason.NOT_ON_SALE)));
     }
 
     @Test
-    @DisplayName("판매중지 상품은 재고가 있어도 주문할 수 없다")
-    void createFailsWhenStopped() {
+    @DisplayName("재고와 주문 수량이 같으면 주문할 수 있다 (경계값)")
+    void createWhenQuantityEqualsStock() {
         // given
-        Product product = product(5);
-        product.changeStatus(ProductStatus.STOPPED);
+        Product product = product(3);
 
-        // when // then
-        assertThatThrownBy(() -> Order.create(1L, product, 1))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("판매중인 상품이 아닙니다");
+        // when
+        Order order = Order.create(1L, List.of(new OrderLine(product, 3)));
+
+        // then
+        assertThat(order.getTotalPrice()).isEqualTo(30_000L);
     }
 
     @Test
-    @DisplayName("삭제된 상품은 주문할 수 없다")
-    void createFailsWhenDeleted() {
-        // given
-        Product product = product(5);
-        product.delete();
-
-        // when // then
-        assertThatThrownBy(() -> Order.create(1L, product, 1))
-                .isInstanceOf(IllegalStateException.class);
-    }
-
-    @Test
-    @DisplayName("수량이 0 이하이거나 회원 ID가 없으면 IllegalArgumentException이 발생한다")
+    @DisplayName("회원 ID 없음, 항목 없음, 수량 0 이하, 상품 없음은 IllegalArgumentException이다")
     void createFailsWithInvalidArguments() {
         // given
         Product product = product(5);
 
         // when // then
-        assertThatThrownBy(() -> Order.create(1L, product, 0)).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Order.create(null, product, 1)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(null, List.of(new OrderLine(product, 1))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(1L, List.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(1L, (List<OrderLine>) null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(product, 0))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(null, 1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("같은 상품을 한 주문에 두 번 담으면 재고가 충분해도 IllegalArgumentException이다")
+    void createFailsWithDuplicateProduct() {
+        // given
+        Product product = product(7L, 10_000, 10);
+
+        // when // then
+        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(product, 1), new OrderLine(product, 2))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("두 번");
+    }
+
+    @Test
+    @DisplayName("항목은 최대 20개까지 담을 수 있고, 21개면 IllegalArgumentException이다")
+    void createFailsWhenTooManyItems() {
+        // given
+        List<OrderLine> twenty = lines(20);
+        List<OrderLine> twentyOne = lines(21);
+
+        // when
+        Order order = Order.create(1L, twenty);
+
+        // then
+        assertThat(order.getItems()).hasSize(20);
+        assertThatThrownBy(() -> Order.create(1L, twentyOne))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("최대 20개");
+    }
+
+    @Test
+    @DisplayName("항목 검증(중복)은 재고 확인보다 먼저라, 중복과 품절이 함께 있으면 품절 목록이 아니라 IllegalArgumentException이다")
+    void argumentValidationComesBeforeShortage() {
+        // given
+        Product soldOut = product(7L, 10_000, 0);
+
+        // when // then
+        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(soldOut, 1), new OrderLine(soldOut, 1))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("항목 목록은 읽기 전용이라 바깥에서 추가할 수 없다")
+    void itemsAreUnmodifiable() {
+        // given
+        Order order = pendingOrder();
+
+        // when // then
+        assertThatThrownBy(() -> order.getItems().clear())
+                .isInstanceOf(UnsupportedOperationException.class);
+    }
+
+    private List<OrderLine> lines(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> new OrderLine(product(i, 1_000, 5), 1))
+                .toList();
     }
 
     @Test
     @DisplayName("PENDING 주문은 결제를 시작하면 PAYING이 되고, PAYING이 PAID로 바뀐다")
     void paymentTransitions() {
         // given
-        Order order = Order.create(1L, product(5), 1);
+        Order order = pendingOrder();
 
         // when
         order.startPaying();
@@ -128,9 +230,9 @@ class OrderTest {
     @DisplayName("이미 PAYING이거나 PAID인 주문은 결제를 다시 시작할 수 없다")
     void startPayingFailsWhenNotPending() {
         // given
-        Order paying = Order.create(1L, product(5), 1);
+        Order paying = pendingOrder();
         paying.startPaying();
-        Order paid = Order.create(1L, product(5), 1);
+        Order paid = pendingOrder();
         paid.startPaying();
         paid.markPaid();
 
@@ -143,7 +245,7 @@ class OrderTest {
     @DisplayName("PAYING이 아닌 주문은 결제 완료·실패·결과 모름으로 바꿀 수 없다")
     void payingTransitionsFailWhenNotPaying() {
         // given
-        Order pending = Order.create(1L, product(5), 1);
+        Order pending = pendingOrder();
 
         // when // then
         assertThatThrownBy(pending::markPaid).isInstanceOf(IllegalStateException.class);
@@ -171,7 +273,7 @@ class OrderTest {
     @DisplayName("PAID가 아닌 주문(PENDING, CANCELING, CANCELED)은 취소를 시작할 수 없다")
     void startCancelingFailsWhenNotPaid() {
         // given
-        Order pending = Order.create(1L, product(5), 1);
+        Order pending = pendingOrder();
         Order canceling = paidOrder();
         canceling.startCanceling();
         Order canceled = paidOrder();
@@ -238,7 +340,7 @@ class OrderTest {
     }
 
     private Order paidOrder() {
-        Order order = Order.create(1L, product(5), 1);
+        Order order = pendingOrder();
         order.startPaying();
         order.markPaid();
         return order;
@@ -248,7 +350,7 @@ class OrderTest {
     @DisplayName("PAYING 주문이 실패로 확정되면 FAILED가 되고, 결제 시도 이전(PENDING)으로 돌아가지 않으므로 다시 결제를 시작할 수 없다")
     void failedOrderCannotStartPayingAgain() {
         // given
-        Order order = Order.create(1L, product(5), 1);
+        Order order = pendingOrder();
         order.startPaying();
 
         // when
@@ -263,7 +365,7 @@ class OrderTest {
     @DisplayName("PAYING 주문의 결과를 모르면 PAYMENT_UNKNOWN이 되고, 그 상태에서 다시 결제를 시작할 수 없다")
     void paymentUnknown() {
         // given
-        Order order = Order.create(1L, product(5), 1);
+        Order order = pendingOrder();
         order.startPaying();
 
         // when
@@ -278,8 +380,8 @@ class OrderTest {
     @DisplayName("PENDING 주문은 PG 호출 전에 거절되면 바로 FAILED가 되고, PENDING이 아니면 거절할 수 없다")
     void rejectBeforePaying() {
         // given
-        Order pending = Order.create(1L, product(5), 1);
-        Order paying = Order.create(1L, product(5), 1);
+        Order pending = pendingOrder();
+        Order paying = pendingOrder();
         paying.startPaying();
 
         // when
@@ -294,8 +396,8 @@ class OrderTest {
     @DisplayName("PENDING 주문만 만료할 수 있고, 만료된 주문은 결제를 시작할 수 없다")
     void expire() {
         // given
-        Order pending = Order.create(1L, product(5), 1);
-        Order paying = Order.create(1L, product(5), 1);
+        Order pending = pendingOrder();
+        Order paying = pendingOrder();
         paying.startPaying();
 
         // when
@@ -311,9 +413,9 @@ class OrderTest {
     @DisplayName("승인 대사는 PAYING과 PAYMENT_UNKNOWN 모두에서 PAID 또는 FAILED로 확정할 수 있다")
     void paymentReconciliationTransitions() {
         // given
-        Order paying = Order.create(1L, product(5), 1);
+        Order paying = pendingOrder();
         paying.startPaying();
-        Order unknown = Order.create(1L, product(5), 1);
+        Order unknown = pendingOrder();
         unknown.startPaying();
         unknown.markPaymentUnknown();
 
@@ -330,11 +432,11 @@ class OrderTest {
     @DisplayName("승인 대사는 이미 확정된 주문(PAID, FAILED)이나 결제를 시작하지 않은 주문(PENDING)을 바꿀 수 없다")
     void paymentReconciliationRejectsOtherStates() {
         // given
-        Order pending = Order.create(1L, product(5), 1);
-        Order failed = Order.create(1L, product(5), 1);
+        Order pending = pendingOrder();
+        Order failed = pendingOrder();
         failed.startPaying();
         failed.markFailed();
-        Order paid = Order.create(1L, product(5), 1);
+        Order paid = pendingOrder();
         paid.startPaying();
         paid.markPaid();
 
@@ -408,5 +510,101 @@ class OrderTest {
         assertThat(review.getStatus()).isEqualTo(OrderStatus.CANCEL_UNKNOWN);
         assertThat(review.isAwaitingCancelReconciliation()).isTrue();
         assertThatThrownBy(cancelUnknown::reopenCancelReview).isInstanceOf(IllegalStateException.class);
+    }
+
+    // ---- 항목 cancel_status ----
+
+    private Order paidOrderWithTwoItems() {
+        Order order = Order.create(1L, List.of(
+                new OrderLine(product(7L, 10_000, 5), 1),
+                new OrderLine(product(8L, 3_000, 5), 2)));
+        order.startPaying();
+        order.markPaid();
+        return order;
+    }
+
+    @Test
+    @DisplayName("상품 2개 주문이 취소 완료(CANCELING → CANCELED)되면 두 항목 모두 CANCELED가 된다")
+    void markCanceledCancelsAllItems() {
+        // given
+        Order order = paidOrderWithTwoItems();
+        order.startCanceling();
+
+        // when
+        order.markCanceled();
+
+        // then
+        assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
+                .containsExactly(OrderItemCancelStatus.CANCELED, OrderItemCancelStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("상품 2개 주문이 취소 대사로 CANCELED가 되면(CANCELING·CANCEL_UNKNOWN 모두) 두 항목 모두 CANCELED가 된다")
+    void confirmCanceledByReconciliationCancelsAllItems() {
+        // given
+        Order canceling = paidOrderWithTwoItems();
+        canceling.startCanceling();
+        Order cancelUnknown = paidOrderWithTwoItems();
+        cancelUnknown.startCanceling();
+        cancelUnknown.markCancelUnknown();
+
+        // when
+        canceling.confirmCanceledByReconciliation();
+        cancelUnknown.confirmCanceledByReconciliation();
+
+        // then
+        assertThat(canceling.getItems()).extracting(OrderItem::getCancelStatus)
+                .containsOnly(OrderItemCancelStatus.CANCELED);
+        assertThat(cancelUnknown.getItems()).extracting(OrderItem::getCancelStatus)
+                .containsOnly(OrderItemCancelStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("취소가 무산돼 PAID로 돌아가거나(PG 거절·대사), 취소 결과 모름·취소 확인 필요에 있는 동안 항목은 NOT_CANCELED 그대로다")
+    void itemsStayNotCanceledUntilCancelConfirmed() {
+        // given
+        Order reverted = paidOrderWithTwoItems();
+        reverted.startCanceling();
+        Order notApplied = paidOrderWithTwoItems();
+        notApplied.startCanceling();
+        notApplied.markCancelUnknown();
+        Order review = paidOrderWithTwoItems();
+        review.startCanceling();
+
+        // when
+        reverted.revertToPaid();
+        notApplied.confirmCancelNotAppliedByReconciliation();
+        review.markCancelReviewByReconciliation();
+
+        // then
+        for (Order order : List.of(reverted, notApplied, review)) {
+            assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
+                    .containsOnly(OrderItemCancelStatus.NOT_CANCELED);
+        }
+    }
+
+    @Test
+    @DisplayName("주문이 FAILED(결제 시작 거절·승인 실패·대사 실패)나 EXPIRED로 끝나도 항목은 취소된 적이 없으므로 NOT_CANCELED 그대로다")
+    void itemsStayNotCanceledWhenFailedOrExpired() {
+        // given
+        Order rejected = pendingOrder();
+        Order failed = pendingOrder();
+        failed.startPaying();
+        Order reconciledFailed = pendingOrder();
+        reconciledFailed.startPaying();
+        reconciledFailed.markPaymentUnknown();
+        Order expired = pendingOrder();
+
+        // when
+        rejected.rejectBeforePaying();
+        failed.markFailed();
+        reconciledFailed.confirmFailedByReconciliation();
+        expired.expire();
+
+        // then
+        for (Order order : List.of(rejected, failed, reconciledFailed, expired)) {
+            assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
+                    .containsOnly(OrderItemCancelStatus.NOT_CANCELED);
+        }
     }
 }

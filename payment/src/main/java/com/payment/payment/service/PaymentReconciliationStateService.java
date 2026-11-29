@@ -123,9 +123,10 @@ public class PaymentReconciliationStateService {
         }
         order.confirmFailedByReconciliation();
         payment.confirmFailedByReconciliation(failureCode, approvedAmount);
-        productRepository.findByIdForUpdate(order.getProductId())
+        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        productRepository.findByIdForUpdate(order.getItems().getFirst().getProductId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND))
-                .increaseStock(order.getQuantity());
+                .increaseStock(order.getItems().getFirst().getQuantity());
         return true;
     }
 
@@ -155,9 +156,10 @@ public class PaymentReconciliationStateService {
         attempt.confirmCompletedByReconciliation();
         order.confirmCanceledByReconciliation();
         findPayment(target.orderId()).cancel();
-        productRepository.findByIdForUpdate(order.getProductId())
+        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        productRepository.findByIdForUpdate(order.getItems().getFirst().getProductId())
                 .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND))
-                .increaseStock(order.getQuantity());
+                .increaseStock(order.getItems().getFirst().getQuantity());
         return true;
     }
 

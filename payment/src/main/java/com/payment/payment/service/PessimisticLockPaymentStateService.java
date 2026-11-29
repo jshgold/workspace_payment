@@ -69,12 +69,14 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         }
 
         // 통과했어도 스냅샷은 낡았을 수 있으므로 락을 잡은 뒤 최신 값으로 다시 판정한다.
-        Product product = findProductForUpdate(order.getProductId());
-        if (!product.canDecreaseStock(order.getQuantity())) {
+        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        Product product = findProductForUpdate(order.getItems().getFirst().getProductId());
+        if (!product.canDecreaseStock(order.getItems().getFirst().getQuantity())) {
             return rejectBeforePaying(order, command, ErrorCode.STOCK_NOT_AVAILABLE);
         }
 
-        product.decreaseStock(order.getQuantity());
+        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        product.decreaseStock(order.getItems().getFirst().getQuantity());
         order.startPaying();
         paymentRepository.save(Payment.request(
                 order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice()));
@@ -108,7 +110,8 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         Order order = findOrderForUpdate(orderId);
         order.markFailed();
         findPayment(orderId).fail(failureCode, approvedAmount);
-        findProductForUpdate(order.getProductId()).increaseStock(order.getQuantity());
+        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        findProductForUpdate(order.getItems().getFirst().getProductId()).increaseStock(order.getItems().getFirst().getQuantity());
     }
 
     @Override
@@ -131,8 +134,9 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
      * 스냅샷이 낡아 실제로는 재고가 복구됐는데 거절하는 경우는 감수한다. (문서 5-2)
      */
     private boolean isSurelyOutOfStock(Order order) {
-        return productRepository.findStockSnapshot(order.getProductId())
-                .map(snapshot -> !snapshot.canDecreaseStock(order.getQuantity()))
+        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
+        return productRepository.findStockSnapshot(order.getItems().getFirst().getProductId())
+                .map(snapshot -> !snapshot.canDecreaseStock(order.getItems().getFirst().getQuantity()))
                 .orElse(false);
     }
 
