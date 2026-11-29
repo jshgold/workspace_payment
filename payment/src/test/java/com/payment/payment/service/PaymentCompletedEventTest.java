@@ -30,8 +30,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -44,8 +42,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 class PaymentCompletedEventTest extends IntegrationTestSupport {
 
     private static final long PRICE = 10_000L;
-
-    enum Strategy { PESSIMISTIC_LOCK, ATOMIC_UPDATE }
 
     @MockitoBean
     private PaymentNotifier paymentNotifier;
@@ -66,9 +62,6 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
     private PessimisticLockPaymentStateService pessimisticStateService;
 
     @Autowired
-    private AtomicUpdatePaymentStateService atomicStateService;
-
-    @Autowired
     private TransactionTemplate transactionTemplate;
 
     @BeforeEach
@@ -84,10 +77,9 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         fakePaymentClient.reset();
     }
 
-    @ParameterizedTest
-    @EnumSource(Strategy.class)
+    @Test
     @DisplayName("결제가 커밋되면 결제 완료 후처리가 정확히 1번, 호출 스레드와 다른 전용 스레드에서 실행된다")
-    void handledAfterCommitOnAsyncThread(Strategy strategy) {
+    void handledAfterCommitOnAsyncThread() {
         // given
         AtomicReference<String> handlerThread = new AtomicReference<>();
         doAnswer(invocation -> {
@@ -98,7 +90,7 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         Order order = saveOrder(product, 2);
 
         // when
-        PaymentResponse response = approve(strategy, order);
+        PaymentResponse response = approve(order);
 
         // then
         ArgumentCaptor<PaymentCompletedEvent> captor = ArgumentCaptor.forClass(PaymentCompletedEvent.class);
@@ -110,20 +102,18 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
                 .startsWith("payment-event-");
     }
 
-    @ParameterizedTest
-    @EnumSource(Strategy.class)
+    @Test
     @DisplayName("결과 반영(complete) 트랜잭션이 이벤트 발행 뒤 롤백되면 후처리는 실행되지 않고, 주문은 PAYING, 결제 시도는 REQUESTED 그대로다")
-    void notHandledWhenTransactionRollsBack(Strategy strategy) {
+    void notHandledWhenTransactionRollsBack() {
         // given: 재고 차감이 startPaying으로 옮겨져 complete가 재고 부족으로 실패하는 경로는 없다.
         // 그래서 바깥 트랜잭션에 참여시킨 뒤 롤백 표시를 해, "발행은 됐지만 커밋되지 않은" 상황을 직접 만든다.
         Product product = saveProduct(5);
         Order order = saveOrder(product, 3);
-        PaymentStateService stateService = stateService(strategy);
-        stateService.startPaying(command(order));
+        pessimisticStateService.startPaying(command(order));
 
         // when
         transactionTemplate.executeWithoutResult(status -> {
-            stateService.complete(order.getId(), new PgApproveResult("payment-key-" + order.getId(), 3 * PRICE));
+            pessimisticStateService.complete(order.getId(), new PgApproveResult("payment-key-" + order.getId(), 3 * PRICE));
             status.setRollbackOnly();
         });
 
@@ -134,17 +124,16 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
                 .isEqualTo(PaymentStatus.REQUESTED);
     }
 
-    @ParameterizedTest
-    @EnumSource(Strategy.class)
+    @Test
     @DisplayName("결제 시점에 재고가 모자라면 PG를 부르지 않고 실패로 기록되며, 결제 완료 후처리는 실행되지 않는다")
-    void notHandledWhenStockShortage(Strategy strategy) {
+    void notHandledWhenStockShortage() {
         // given: 주문 생성 시점에는 재고가 충분했지만, 결제 전에 재고가 줄어든 상황
         Product product = saveProduct(5);
         Order order = saveOrder(product, 3);
         drainStock(product, 4);
 
         // when // then
-        assertThatThrownBy(() -> approve(strategy, order))
+        assertThatThrownBy(() -> approve(order))
                 .isInstanceOf(RuntimeException.class);
         verify(paymentNotifier, after(500).never()).notifyPaid(any());
         assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus()).isEqualTo(OrderStatus.FAILED);
@@ -172,25 +161,14 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         verify(paymentNotifier, after(500).times(1)).notifyPaid(any());
     }
 
-    private PaymentResponse approve(Strategy strategy, Order order) {
-        return facade(strategy).approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
+    private PaymentResponse approve(Order order) {
+        return new PaymentFacade(pessimisticStateService, fakePaymentClient).approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId());
     }
 
     private StartPayingCommand command(Order order) {
         return new StartPayingCommand(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId());
-    }
-
-    private PaymentFacade facade(Strategy strategy) {
-        return new PaymentFacade(stateService(strategy), fakePaymentClient);
-    }
-
-    private PaymentStateService stateService(Strategy strategy) {
-        return switch (strategy) {
-            case PESSIMISTIC_LOCK -> pessimisticStateService;
-            case ATOMIC_UPDATE -> atomicStateService;
-        };
     }
 
     private Product saveProduct(int stock) {

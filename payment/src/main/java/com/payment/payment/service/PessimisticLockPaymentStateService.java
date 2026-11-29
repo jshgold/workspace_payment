@@ -18,13 +18,12 @@ import com.payment.product.domain.ProductRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.context.annotation.Primary;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * [비관적 락 구현] phase-02 결론(비관적 락 기본)에 따라 {@code PaymentFacade}에 주입되는 기본 구현체다. ({@code @Primary})
- * 다른 구현체는 테스트에서 직접 주입해 같은 시나리오로 비교한다.
+ * [비관적 락 구현] phase-02 결론(비관적 락 기본)에 따라 {@code PaymentFacade}에 주입되는 구현체다.
+ * (원자적 쿼리 구현은 phase-05 5-1에서 제거해 구현체가 하나뿐이다)
  * <p>
  * 주문과 상품 행을 {@code SELECT ... FOR UPDATE}로 잠그고 도메인 메서드로 상태를 바꾼다.
  * <p>
@@ -32,7 +31,6 @@ import org.springframework.transaction.annotation.Transactional;
  * 재고는 PG 호출 전({@code startPaying})에 차감하고, 결제가 실패로 확정되면 {@code fail}에서 복구한다.
  */
 @Slf4j
-@Primary
 @Service
 @RequiredArgsConstructor
 public class PessimisticLockPaymentStateService implements PaymentStateService {

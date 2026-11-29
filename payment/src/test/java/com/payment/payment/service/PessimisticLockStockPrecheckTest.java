@@ -111,7 +111,7 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
         try (Connection holder = dataSource.getConnection()) {
             holder.setAutoCommit(false);
             try (PreparedStatement ps = holder.prepareStatement(
-                    "UPDATE product SET stock = 0, status = 'SOLD_OUT', version = version + 1 WHERE id = ?")) {
+                    "UPDATE product SET stock = 0, status = 'SOLD_OUT' WHERE id = ?")) {
                 ps.setLong(1, product.getId());
                 ps.executeUpdate();
             }
