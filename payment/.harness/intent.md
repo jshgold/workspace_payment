@@ -140,4 +140,5 @@ phase 파일의 "시작 전에 정할 것"이나 설계 변경으로 정한 내�
 
 | 결정 | 선택 | 이유 | 시점 |
 |---|---|---|---|
+| 결제 재고 차감에 쓸 락 전략 | **비관적 락** (`PessimisticLockPaymentStateService`, 주문·상품 행 `SELECT ... FOR UPDATE`). 비교용 원자적 쿼리 구현(`AtomicUpdatePaymentStateService`)과 낙관적 락 비교 구현·`Product.@Version`은 제거 | (사용자 작성) | phase-03 → 정리: phase-05 5-1 (2026-11-29) |
 

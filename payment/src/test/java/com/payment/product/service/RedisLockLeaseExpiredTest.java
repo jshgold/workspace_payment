@@ -17,8 +17,8 @@ import org.springframework.beans.factory.annotation.Autowired;
  * <p>
  * leaseTime 200ms, 락 안의 작업은 400ms. 락이 작업 도중에 만료되어 다음 대기자가 임계구역에 들어오고,
  * 두 스레드가 동시에 임계구역 안에 있게 된다. 공통 실험 조건의 "정상 결과"가 아니라 "상호 배제 붕괴"를 기대한다.
- * (Product에 @Version이 있어서 겹친 쓰기는 낙관적 락 예외로 막힐 수 있으므로, 재고 정합성이 아니라
- * 임계구역 동시 진입 수와 만료 횟수로 판정한다.)
+ * 재고 정합성이 아니라 임계구역 동시 진입 수와 만료 횟수로 판정한다. (처음에는 Product의 @Version이 겹친 쓰기를
+ * 낙관적 락 예외로 막아 재고가 어긋나지 않았다. @Version은 phase-05 5-1에서 제거했다.)
  */
 @WithRedis
 class RedisLockLeaseExpiredTest extends StockConcurrencyTestSupport {
