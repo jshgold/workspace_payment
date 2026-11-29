@@ -2,13 +2,19 @@ package com.payment.payment.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
@@ -17,6 +23,11 @@ import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentCancelDeclinedException;
+import com.payment.payment.domain.PaymentClient;
+import com.payment.payment.domain.PaymentGatewayException;
+import com.payment.payment.domain.PgApproveRequest;
+import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentRepository;
@@ -192,6 +203,91 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     @Test
+    @DisplayName("PG에 연결하지 못하면(요청 미도달 확실) 주문과 결제 시도는 FAILED(PAYMENT_GATEWAY_ERROR)로 끝나고 재고는 복구되며, 같은 키 재요청은 같은 실패를 받고 PG를 다시 부르지 않는다")
+    void connectionFailedBecomesFailed() {
+        // given: 상품 1 × 재고 5, 수량 2. 승인 호출이 연결 단계에서 실패한다
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        AtomicInteger approveCalls = new AtomicInteger();
+        PaymentFacade facade = new PaymentFacade(stateService(), clientWithApprove(request -> {
+            approveCalls.incrementAndGet();
+            throw new PaymentGatewayException("CONNECTION_FAILED");
+        }));
+
+        // when
+        Throwable first = catchThrowable(() -> approve(facade, order, "payment-key-1"));
+        Throwable resent = catchThrowable(() -> approve(facade, order, "payment-key-1"));
+
+        // then
+        assertThat(first).isInstanceOf(PaymentGatewayException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+        assertPayment(order, PaymentStatus.FAILED, ErrorCode.PAYMENT_GATEWAY_ERROR);
+        assertThat(stock(product)).as("돈이 나가지 않았으므로 재고를 복구한다").isEqualTo(5);
+        assertThat(resent).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_GATEWAY_ERROR));
+        assertThat(approveCalls).as("연결 실패는 재시도하지 않고, 같은 키 재요청도 PG를 부르지 않는다").hasValue(1);
+        assertThat(fakePaymentClient.cancelCallCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("PG가 서버 금액 그대로 승인했는데 결과 반영(complete)이 실패하면 보상 취소하지 않고 PAYMENT_UNKNOWN / UNKNOWN(failure_code 없음, 승인 금액 기록)으로 남기며 재고를 쥐고, 같은 키 재요청은 '처리 중'을 받는다")
+    void completeFailureLeavesUnknownWithoutCancel() {
+        // given: 상품 1 × 재고 5, 수량 2. 반영 트랜잭션만 실패한다 (실패 기록은 실제 상태 서비스로 남긴다)
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        PaymentFacade facade = new PaymentFacade(completeFails(stateService()), fakePaymentClient);
+
+        // when
+        Throwable first = catchThrowable(() -> approve(facade, order, "payment-key-1"));
+        Throwable resent = catchThrowable(() -> approve(facade, order, "payment-key-1"));
+
+        // then
+        assertThat(first).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYMENT_UNKNOWN);
+        Payment payment = assertPayment(order, PaymentStatus.UNKNOWN, null);
+        assertThat(payment.getApprovedAmount()).as("대사가 금액을 비교할 수 있게 승인 금액을 남긴다").isEqualTo(2 * PRICE);
+        assertThat(stock(product)).as("결과 모름 동안 재고를 쥐고 있다").isEqualTo(3);
+        assertThat(fakePaymentClient.cancelCallCount()).as("고객이 동의한 정상 결제를 되돌리지 않는다").isZero();
+        assertThat(resent).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS));
+        assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("PG 응답을 기다리는 동안 DB에는 이미 주문 PAYING, 결제 시도 REQUESTED(paymentKey·금액)와 차감된 재고가 커밋돼 있다")
+    void attemptIsCommittedBeforePgResponds() throws Exception {
+        // given: 상품 1 × 재고 5, 수량 2. 승인 호출이 테스트가 풀어줄 때까지 멈춘다
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        PaymentFacade facade = new PaymentFacade(stateService(), clientWithApprove(request -> {
+            entered.countDown();
+            awaitQuietly(release);
+            return fakePaymentClient.approve(request);
+        }));
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        try {
+            // when
+            Future<PaymentResponse> future = executor.submit(() -> approve(facade, order, "payment-key-1"));
+            assertThat(entered.await(5, TimeUnit.SECONDS)).as("PG 호출까지 진행해야 한다").isTrue();
+
+            // then: PG 호출이 나가 있는 동안 다른 커넥션에서 보이는 상태
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYING);
+            Payment attempt = assertPayment(order, PaymentStatus.REQUESTED, null);
+            assertThat(attempt.getPaymentKey()).isEqualTo("payment-key-1");
+            assertThat(stock(product)).as("재고는 결제 시작에서 선차감된다").isEqualTo(3);
+
+            release.countDown();
+            assertThat(future.get(5, TimeUnit.SECONDS).orderStatus()).isEqualTo(OrderStatus.PAID);
+        } finally {
+            release.countDown();
+            executor.shutdown();
+        }
+    }
+
+    @Test
     @DisplayName("이미 PAID인 주문의 결과 반영이 한 번 더 와도 결제 기록은 하나이고 재고는 한 번만 차감된다")
     void duplicateCompleteIsIgnored() {
         // given
@@ -308,7 +404,64 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     private PaymentResponse approve(Order order, String paymentKey) {
-        return paymentFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), paymentKey);
+        return approve(paymentFacade, order, paymentKey);
+    }
+
+    private PaymentResponse approve(PaymentFacade facade, Order order, String paymentKey) {
+        return facade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), paymentKey);
+    }
+
+    /** 승인만 바꾸고 취소·조회는 가짜 PG에 넘기는 클라이언트. 가짜 PG에 없는 장애(연결 실패, 응답 대기)를 만든다. */
+    private PaymentClient clientWithApprove(Function<PgApproveRequest, PgApproveResult> approve) {
+        return new PaymentClient() {
+            @Override
+            public PgApproveResult approve(PgApproveRequest request) {
+                return approve.apply(request);
+            }
+
+            @Override
+            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+                return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey);
+            }
+
+            @Override
+            public Optional<PgPaymentLookup> lookup(String paymentKey) {
+                return fakePaymentClient.lookup(paymentKey);
+            }
+        };
+    }
+
+    /** 결과 반영(complete)만 실패하고 나머지는 실제 상태 서비스로 기록하는 상태 서비스. */
+    private PaymentStateService completeFails(PaymentStateService delegate) {
+        return new PaymentStateService() {
+            @Override
+            public StartPayingResult startPaying(StartPayingCommand command) {
+                return delegate.startPaying(command);
+            }
+
+            @Override
+            public PaymentResponse complete(Long orderId, PgApproveResult approveResult) {
+                throw new IllegalStateException("결과 반영 실패 (테스트)");
+            }
+
+            @Override
+            public void fail(Long orderId, ErrorCode failureCode, Long approvedAmount) {
+                delegate.fail(orderId, failureCode, approvedAmount);
+            }
+
+            @Override
+            public void markUnknown(Long orderId, ErrorCode reason, Long approvedAmount) {
+                delegate.markUnknown(orderId, reason, approvedAmount);
+            }
+        };
+    }
+
+    private static void awaitQuietly(CountDownLatch latch) {
+        try {
+            latch.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private StartPayingCommand command(Order order, String idempotencyKey, String paymentKey) {

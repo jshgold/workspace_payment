@@ -4,6 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
@@ -11,6 +15,12 @@ import com.payment.order.domain.Order;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
+import com.payment.payment.domain.PaymentClient;
+import com.payment.payment.domain.PaymentTimeoutException;
+import com.payment.payment.domain.PgApproveRequest;
+import com.payment.payment.domain.PgApproveResult;
+import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PaymentRepository;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PgPaymentStatus;
@@ -19,6 +29,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.payment.service.PaymentCancelStateService;
 import com.payment.payment.service.PaymentReconciliationStateService;
 import com.payment.payment.service.PessimisticLockPaymentStateService;
+import com.payment.payment.service.ReconciliationProperties;
 import com.payment.payment.service.StartCancelCommand;
 import com.payment.payment.service.StartPayingCommand;
 import com.payment.product.domain.Product;
@@ -76,6 +87,9 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
 
     @Autowired
     private PaymentReconciliationStateService reconciliationStateService;
+
+    @Autowired
+    private ReconciliationProperties reconciliationProperties;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -136,6 +150,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
             assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment(order).getFailureCode()).isEqualTo(ErrorCode.PAYMENT_NOT_APPROVED.name());
             assertThat(stock(product)).isEqualTo(STOCK);
             assertThat(fakePaymentClient.approveCallCount()).isZero();
         }
@@ -178,6 +193,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
             assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment(order).getFailureCode()).isEqualTo(ErrorCode.PAYMENT_NOT_APPROVED.name());
             assertThat(stock(product)).isEqualTo(STOCK);
         }
 
@@ -412,6 +428,33 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             }
             assertThat(stock(product)).isEqualTo(10 - QUANTITY * 4);
         }
+
+        @Test
+        @DisplayName("R16 — 상품 1 × 재고 10, PAYMENT_UNKNOWN 6분 경과 주문 5개, PG 조회 순서대로 타임아웃·타임아웃·DONE 20,000원·타임아웃·타임아웃 → 성공이 연속 실패를 끊으므로 회차가 멈추지 않고 5개 모두 조회: PAID 1개, 나머지 4개 PAYMENT_UNKNOWN, PG 실패 4건, 재고 0")
+        void successResetsConsecutiveFailureCount() {
+            // given: 실패가 모두 4번이라, 누적으로 세면 4번째 조회 뒤 멈춘다
+            Product product = saveProduct(10);
+            List<Order> orders = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                orders.add(paymentUnknownOrder(product));
+            }
+            AtomicInteger lookups = new AtomicInteger();
+            PaymentReconciliationFacade facade = new PaymentReconciliationFacade(reconciliationStateService,
+                    lookupInOrder(lookups, false, false, true, false, false), reconciliationProperties);
+
+            // when
+            ReconciliationRoundResult result = facade.reconcilePayments();
+
+            // then
+            assertThat(lookups).as("회차 중단 없이 5개 모두 조회한다").hasValue(5);
+            assertThat(result.targets()).isEqualTo(5);
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(result.pgFailures()).isEqualTo(4);
+            assertThat(orders.stream().filter(o -> orderStatus(o) == OrderStatus.PAID).count()).isEqualTo(1);
+            assertThat(orders.stream().filter(o -> orderStatus(o) == OrderStatus.PAYMENT_UNKNOWN).count())
+                    .as("일시 실패 건은 바꾸지 않고 다음 회차로 넘긴다").isEqualTo(4);
+            assertThat(stock(product)).as("PAID·결과 모름 모두 재고를 쥔다").isZero();
+        }
     }
 
     @Nested
@@ -499,6 +542,30 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.CANCELED);
             assertThat(cancelAttemptStatus(order)).isEqualTo("COMPLETED");
             assertThat(stock(product)).isEqualTo(STOCK);
+        }
+
+        @Test
+        @DisplayName("C11 — 서버 중단 추정: CANCELING 6분 경과(취소 시도 REQUESTED), PG 조회 DONE(취소되지 않음) → 주문 PAID로 돌아감, 결제 APPROVED, 취소 시도 FAILED + PAYMENT_CANCEL_NOT_APPLIED, 재고 3, PG 취소 0번")
+        void agedCancelingNotCanceledRevertsToPaid() {
+            // given
+            Product product = saveProduct();
+            Order order = paidOrder(product);
+            cancelStateService.startCanceling(new StartCancelCommand(order.getId(), "cancel-key-" + order.getId(), "단순 변심"));
+            age(order, AGED_MINUTES);
+            fakePaymentClient.reset();
+            fakePaymentClient.willLookup(PgPaymentStatus.DONE, SERVER_AMOUNT);
+
+            // when
+            reconciliationFacade.reconcileCancels();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.APPROVED);
+            assertThat(cancelAttemptStatus(order)).isEqualTo("FAILED");
+            assertThat(jdbcTemplate.queryForObject("SELECT failure_code FROM payment_cancel WHERE order_id = ?",
+                    String.class, order.getId())).isEqualTo(ErrorCode.PAYMENT_CANCEL_NOT_APPLIED.name());
+            assertThat(stock(product)).isEqualTo(3);
+            assertThat(fakePaymentClient.cancelCallCount()).as("대사는 취소를 다시 보내지 않는다").isZero();
         }
 
         @Test
@@ -680,6 +747,33 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     private void approve(Order order) {
         approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId());
+    }
+
+    /**
+     * 조회를 부른 순서대로 결과를 정하는 클라이언트. {@code true}면 DONE(서버 금액), {@code false}면 타임아웃.
+     * 어느 주문이 몇 번째로 조회되는지와 상관없이 "실패·성공이 섞인 회차"를 만든다.
+     */
+    private PaymentClient lookupInOrder(AtomicInteger calls, boolean... succeeds) {
+        return new PaymentClient() {
+            @Override
+            public PgApproveResult approve(PgApproveRequest request) {
+                return fakePaymentClient.approve(request);
+            }
+
+            @Override
+            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+                return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey);
+            }
+
+            @Override
+            public Optional<PgPaymentLookup> lookup(String paymentKey) {
+                int index = calls.getAndIncrement();
+                if (index < succeeds.length && succeeds[index]) {
+                    return Optional.of(new PgPaymentLookup(PgPaymentStatus.DONE, SERVER_AMOUNT));
+                }
+                throw new PaymentTimeoutException();
+            }
+        };
     }
 
     /** 시각은 JVM 기준으로 넣는다. (엔티티의 @UpdateTimestamp와 같은 시계) */

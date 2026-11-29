@@ -3,6 +3,10 @@ package com.payment.payment.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.Mockito.mock;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -38,6 +42,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -49,7 +55,7 @@ import org.springframework.test.context.TestPropertySource;
  * 선점·반영 트랜잭션이 각각 실제로 커밋돼야 하기 때문이다.
  * <p>
  * 외부 연동 경우(test-convention 4절)마다 주문·결제·취소 시도·재고, 같은 키 재전송의 응답과 PG 호출 횟수를 본다.
- * "PG 성공 후 결과 반영 실패"는 {@code PaymentCancelFacadeTest}에서 본다. (반영 트랜잭션만 골라 실패시키기 위해)
+ * "PG 성공 후 결과 반영 실패"는 반영 메서드만 실패시키고 나머지는 실제 빈에 위임하는 mock으로 본다. ({@code completeCancelFailureStaysCanceling}, 호출 순서는 {@code PaymentCancelFacadeTest})
  * <p>
  * 조건: 상품 가격 10,000원, 재고 5, 주문 수량 2 (승인 후 재고 3)
  */
@@ -339,6 +345,57 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(stock(product)).isEqualTo(5);
     }
 
+    @ParameterizedTest(name = "[{index}] {0}")
+    @EnumSource(value = OrderStatus.class,
+            names = {"PAYING", "PAYMENT_UNKNOWN", "FAILED", "EXPIRED", "CANCELING", "CANCEL_UNKNOWN"})
+    @DisplayName("PAID가 아닌 주문에 새 키로 취소하면: 결제 쪽 상태(PAYING·PAYMENT_UNKNOWN·FAILED·EXPIRED)는 ORDER_NOT_CANCELABLE, 취소 진행 중(CANCELING·CANCEL_UNKNOWN)은 PAYMENT_IN_PROGRESS. PG 취소 0번, 시도 기록 추가 없음, 상태·재고 그대로")
+    void newKeyOnNonPaidOrderIsRejected(OrderStatus status) {
+        // given: 상품 1 × 재고 5, 수량 2. 실제 흐름으로 주문을 해당 상태로 만든다
+        Product product = saveProduct(5);
+        Order order = orderIn(status, product);
+        int attemptsBefore = attempts(order).size();
+        int stockBefore = stock(product);
+        fakePaymentClient.reset();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "new-key", REASON));
+
+        // then
+        ErrorCode expected = (status == OrderStatus.CANCELING || status == OrderStatus.CANCEL_UNKNOWN)
+                ? ErrorCode.PAYMENT_IN_PROGRESS
+                : ErrorCode.ORDER_NOT_CANCELABLE;
+        assertThat(errorCode(thrown)).isEqualTo(expected);
+        assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        assertThat(attempts(order)).as("상태가 바뀌지 않는 거절은 시도로 기록하지 않는다").hasSize(attemptsBefore);
+        assertThat(orderStatus(order)).isEqualTo(status);
+        assertThat(stock(product)).isEqualTo(stockBefore);
+    }
+
+    @Test
+    @DisplayName("PG 취소는 성공했는데 결과 반영(completeCancel)이 실패하면 주문은 CANCELING, 취소 시도는 REQUESTED로 남아 대사 대상이 되고, 결제 APPROVED·재고 3 그대로, 같은 키 재전송은 '처리 중'을 받는다")
+    void completeCancelFailureStaysCanceling() {
+        // given: 상품 1 × 재고 5, 수량 2, 승인 후 재고 3. 반영 트랜잭션만 실패한다
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        approve(order);
+        PaymentCancelStateService failingComplete = mock(PaymentCancelStateService.class, delegatesTo(cancelStateService));
+        doThrow(new IllegalStateException("취소 반영 실패 (테스트)")).when(failingComplete).completeCancel(any());
+        PaymentCancelFacade facade = new PaymentCancelFacade(failingComplete, fakePaymentClient);
+
+        // when
+        Throwable first = catchThrowable(() -> facade.cancel(order.getId(), "k1", REASON));
+        Throwable resent = catchThrowable(() -> facade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(first).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELING);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.REQUESTED);
+        assertThat(paymentStatus(order)).as("결제는 취소가 확정될 때 CANCELED가 된다").isEqualTo(PaymentStatus.APPROVED);
+        assertThat(stock(product)).as("재고 복구는 취소 확정과 같은 트랜잭션이다").isEqualTo(3);
+        assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS);
+        assertThat(fakePaymentClient.cancelCallCount()).as("재전송은 PG를 부르지 않는다").isEqualTo(1);
+    }
+
     @Test
     @DisplayName("멱등키나 사유가 비어 있으면 트랜잭션 전에 거절하고 PG를 부르지 않는다")
     void blankInputIsRejected() {
@@ -453,6 +510,82 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(stock(product)).isEqualTo(5);
         assertThat(paidOrders).allSatisfy(o -> assertThat(orderStatus(o)).isEqualTo(OrderStatus.CANCELED));
         assertThat(pendingOrders).allSatisfy(o -> assertThat(orderStatus(o)).isEqualTo(OrderStatus.PAID));
+    }
+
+    @Test
+    @Tag("concurrency")
+    @DisplayName("재고 0인 상품에 취소 5건과 승인 5건이 동시에 들어와도 재고는 음수가 되지 않고, 동시 복구 5건이 유실 없이 반영돼 성공 승인 수 + 최종 재고 == 5이며, 진 승인은 STOCK_NOT_AVAILABLE이다")
+    void concurrentCancelsAndApprovalsWhenStockIsZero() throws InterruptedException {
+        // given: 상품 1 × 재고 5, 수량 1. 결제 대기 주문 5건을 먼저 만들고, 다른 주문 5건을 결제해 재고 0
+        Product product = saveProduct(5);
+        List<Order> pendingOrders = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            pendingOrders.add(saveOrder(product, 1));
+        }
+        List<Order> paidOrders = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            Order paid = saveOrder(product, 1);
+            approve(paid);
+            paidOrders.add(paid);
+        }
+        assertThat(stock(product)).isZero();
+        // 관찰(2026-11-29, 3회): 승인 성공 0, 최종 재고 5. 승인은 락 전 재고 조회에서 0을 보고 바로 거절되고,
+        // 취소는 PG를 다녀온 뒤에 재고를 복구하므로 동시에 출발하면 승인이 먼저 진다. (PG 지연 0ms, 100ms 모두 같음)
+        // 그래서 이 테스트가 실제로 지키는 것은 "같은 상품 행에 동시 복구 5건이 유실 없이 반영되는가"와 초과 판매 없음이다.
+        // 락 없이 복구하면 갱신 유실로 최종 재고가 5보다 작아져 불변식에서 실패한다.
+
+        // when
+        long start = System.nanoTime();
+        List<Throwable> errors = runConcurrently(THREAD_COUNT, index -> index < 5
+                ? () -> cancelFacade.cancel(paidOrders.get(index).getId(), "cancel-" + index, "취소")
+                : () -> approve(pendingOrders.get(index - 5)));
+        long elapsedMs = (System.nanoTime() - start) / 1_000_000;
+
+        // then
+        long approved = pendingOrders.stream().filter(o -> orderStatus(o) == OrderStatus.PAID).count();
+        int finalStock = stock(product);
+        log.info("[비관적 락] 재고 0에서 취소 5 + 승인 5 동시 → 승인 성공 {}, 실패 {}, 최종 재고 {}, {}ms",
+                approved, errors.size(), finalStock, elapsedMs);
+        assertThat(paidOrders).allSatisfy(o -> assertThat(orderStatus(o)).isEqualTo(OrderStatus.CANCELED));
+        assertThat(errors).as("실패는 재고가 아직 돌아오지 않아 진 승인뿐이다")
+                .allSatisfy(e -> assertThat(errorCode(e)).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE));
+        assertThat(approved + errors.size()).isEqualTo(5);
+        assertThat(finalStock).isGreaterThanOrEqualTo(0);
+        assertThat(approved * 1 + finalStock).as("취소로 돌아온 재고 5 = 성공 승인 × 수량 + 최종 재고").isEqualTo(5);
+    }
+
+    /** 실제 흐름으로 주문을 원하는 상태로 만든다. (상품 1 × 수량 2) */
+    private Order orderIn(OrderStatus status, Product product) {
+        Order order = saveOrder(product, 2);
+        switch (status) {
+            case PAYING -> approveStateService.startPaying(new StartPayingCommand(
+                    order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId()));
+            case PAYMENT_UNKNOWN -> {
+                fakePaymentClient.willTimeout();
+                catchThrowable(() -> approve(order));
+            }
+            case FAILED -> {
+                fakePaymentClient.willDecline("한도 초과");
+                catchThrowable(() -> approve(order));
+            }
+            case EXPIRED -> {
+                Order found = orderRepository.findById(order.getId()).orElseThrow();
+                found.expire();
+                orderRepository.save(found);
+            }
+            case CANCELING -> {
+                approve(order);
+                cancelStateService.startCanceling(new StartCancelCommand(order.getId(), "first-key", REASON));
+            }
+            case CANCEL_UNKNOWN -> {
+                approve(order);
+                fakePaymentClient.willTimeoutCancel();
+                catchThrowable(() -> cancelFacade.cancel(order.getId(), "first-key", REASON));
+            }
+            default -> throw new IllegalArgumentException("준비하지 않는 상태: " + status);
+        }
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(status);
+        return order;
     }
 
     /** 주문마다 다른 멱등키와 paymentKey로 결제한다. (실제로도 결제창 인증마다 paymentKey가 다르다) */

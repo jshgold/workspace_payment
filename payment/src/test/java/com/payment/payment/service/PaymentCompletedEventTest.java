@@ -11,6 +11,8 @@ import static org.mockito.Mockito.verify;
 
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.payment.common.exception.BusinessException;
+import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
@@ -100,6 +102,10 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         assertThat(handlerThread.get())
                 .isNotEqualTo(Thread.currentThread().getName())
                 .startsWith("payment-event-");
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(stock(product)).as("결제 시작에서 2개 차감, PAID 전이는 재고를 건드리지 않는다").isEqualTo(3);
+        assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
     }
 
     @Test
@@ -122,6 +128,9 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus()).isEqualTo(OrderStatus.PAYING);
         assertThat(paymentRepository.findByOrderId(order.getId()).orElseThrow().getStatus())
                 .isEqualTo(PaymentStatus.REQUESTED);
+        assertThat(paymentRepository.findByOrderId(order.getId()).orElseThrow().getApprovedAmount())
+                .as("롤백된 complete의 승인 금액이 남지 않는다").isNull();
+        assertThat(stock(product)).as("PAYING 동안은 결제 시작에서 차감한 재고를 쥐고 있다").isEqualTo(2);
     }
 
     @Test
@@ -134,7 +143,8 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
 
         // when // then
         assertThatThrownBy(() -> approve(order))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE));
         verify(paymentNotifier, after(500).never()).notifyPaid(any());
         assertThat(orderRepository.findById(order.getId()).orElseThrow().getStatus()).isEqualTo(OrderStatus.FAILED);
         assertThat(paymentRepository.findByOrderId(order.getId()).orElseThrow().getStatus())
@@ -159,6 +169,9 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         // then
         verify(paymentNotifier, timeout(2000).times(1)).notifyPaid(any());
         verify(paymentNotifier, after(500).times(1)).notifyPaid(any());
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(stock(product)).as("두 번째 complete도 재고를 건드리지 않는다").isEqualTo(4);
     }
 
     private PaymentResponse approve(Order order) {
@@ -177,6 +190,18 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
 
     private Order saveOrder(Product product, int quantity) {
         return orderRepository.save(Order.create(100L, product, quantity));
+    }
+
+    private OrderStatus orderStatus(Order order) {
+        return orderRepository.findById(order.getId()).orElseThrow().getStatus();
+    }
+
+    private PaymentStatus paymentStatus(Order order) {
+        return paymentRepository.findByOrderId(order.getId()).orElseThrow().getStatus();
+    }
+
+    private int stock(Product product) {
+        return productRepository.findById(product.getId()).orElseThrow().getStock();
     }
 
     private void drainStock(Product product, int quantity) {

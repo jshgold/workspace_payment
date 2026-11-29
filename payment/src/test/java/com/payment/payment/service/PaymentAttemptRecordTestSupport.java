@@ -96,7 +96,7 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
                 .isPresent();
         Map<String, Object> row = paymentStatusRow(order);
         assertThat(row.get("status")).isEqualTo("FAILED");
-        assertThat(row.get("failure_code")).isNotNull();
+        assertThat(row.get("failure_code")).isEqualTo(ErrorCode.PAYMENT_DECLINED.name());
         assertThat(stock(product)).isEqualTo(INITIAL_STOCK);
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
     }
@@ -119,7 +119,9 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
         assertThat(orderStatus(order))
                 .as("확정 실패한 주문은 FAILED로 종료해야 한다 (재시도는 새 주문)")
                 .isEqualTo("FAILED");
-        assertThat(retry).as("FAILED 주문의 재결제는 거절되어야 한다").isNotNull();
+        assertThat(retry).as("FAILED 주문의 재결제는 '결제할 수 없는 주문'으로 거절되어야 한다")
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.ORDER_NOT_PAYABLE));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
         assertThat(stock(product)).isEqualTo(INITIAL_STOCK);
     }
