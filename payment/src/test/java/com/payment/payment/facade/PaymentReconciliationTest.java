@@ -180,7 +180,30 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
         }
 
         @Test
-        @DisplayName("R4 — PAYMENT_UNKNOWN 6분 경과, PG 조회 NOT_FOUND_PAYMENT → 결제 쪽 장애로 보고 주문 FAILED, 결제 FAILED, 재고 5로 복구")
+        @DisplayName("R17 — 서버 중단 추정: PAYING 6분 경과(결제 REQUESTED), PG 조회 ABORTED → 주문 FAILED, 결제 FAILED + PAYMENT_NOT_APPROVED, 재고 5로 복구, 승인·취소 재요청 없음")
+        void agedPayingAbortedBecomesFailed() {
+            // given
+            Product product = saveProduct();
+            Order order = payingOrder(product);
+            age(order, AGED_MINUTES);
+            fakePaymentClient.reset();
+            fakePaymentClient.willLookup(PgPaymentStatus.ABORTED, SERVER_AMOUNT);
+
+            // when
+            reconciliationFacade.reconcilePayments();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment(order).getFailureCode()).isEqualTo(ErrorCode.PAYMENT_NOT_APPROVED.name());
+            assertThat(stock(product)).as("결제 시작에서 차감한 재고를 FAILED 전이에서 돌려준다").isEqualTo(STOCK);
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(fakePaymentClient.approveCallCount()).isZero();
+            assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("R4 —PAYMENT_UNKNOWN 6분 경과, PG 조회 NOT_FOUND_PAYMENT → 결제 쪽 장애로 보고 주문 FAILED, 결제 FAILED, 재고 5로 복구")
         void unknownNotFoundBecomesFailed() {
             // given
             Product product = saveProduct();
@@ -379,6 +402,9 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             assertThat(thrown).isInstanceOfSatisfying(BusinessException.class,
                     e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_NOT_APPROVED));
             assertThat(fakePaymentClient.approveCallCount()).isZero();
+            assertThat(orderStatus(order)).as("재요청이 최종 상태를 바꾸지 않는다").isEqualTo(OrderStatus.FAILED);
+            assertThat(stock(product)).as("재요청이 재고를 다시 건드리지 않는다").isEqualTo(STOCK);
+            assertThat(paymentRepository.count()).as("재요청이 결제 시도를 추가하지 않는다").isEqualTo(1);
         }
 
         @Test
@@ -542,10 +568,11 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.CANCELED);
             assertThat(cancelAttemptStatus(order)).isEqualTo("COMPLETED");
             assertThat(stock(product)).isEqualTo(STOCK);
+            assertThat(fakePaymentClient.cancelCallCount()).as("대사는 조회로 확정하고 취소를 다시 보내지 않는다").isZero();
         }
 
         @Test
-        @DisplayName("C11 — 서버 중단 추정: CANCELING 6분 경과(취소 시도 REQUESTED), PG 조회 DONE(취소되지 않음) → 주문 PAID로 돌아감, 결제 APPROVED, 취소 시도 FAILED + PAYMENT_CANCEL_NOT_APPLIED, 재고 3, PG 취소 0번")
+        @DisplayName("C11 —서버 중단 추정: CANCELING 6분 경과(취소 시도 REQUESTED), PG 조회 DONE(취소되지 않음) → 주문 PAID로 돌아감, 결제 APPROVED, 취소 시도 FAILED + PAYMENT_CANCEL_NOT_APPLIED, 재고 3, PG 취소 0번")
         void agedCancelingNotCanceledRevertsToPaid() {
             // given
             Product product = saveProduct();
@@ -578,6 +605,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
 
             // when
             Throwable thrown = catchThrowable(() -> reconciliationFacade.reconcileCancels());
+            age(order, AGED_MINUTES); // 시간이 지나도 상태 때문에 빠지는지 보려고, CANCEL_REVIEW 전이로 갱신된 updated_at을 다시 옮긴다
             ReconciliationRoundResult next = reconciliationFacade.reconcileCancels();
 
             // then
@@ -653,6 +681,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM payment_cancel WHERE order_id = ?",
                     Integer.class, order.getId())).isEqualTo(1);
             assertThat(fakePaymentClient.cancelCallCount()).isZero();
+            assertThat(orderStatus(order)).as("거절이 사람 확인 상태를 바꾸지 않는다").isEqualTo(OrderStatus.CANCEL_REVIEW);
         }
 
         @Test

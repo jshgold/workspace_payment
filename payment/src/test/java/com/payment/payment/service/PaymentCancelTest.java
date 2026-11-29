@@ -306,6 +306,10 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(errorCode(differentOrder)).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED);
         assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
         assertThat(orderStatus(otherOrder)).isEqualTo(OrderStatus.PAID);
+        assertThat(attempts(otherOrder)).as("거절된 요청은 다른 주문에 취소 시도를 남기지 않는다").isEmpty();
+        assertThat(attempts(order)).hasSize(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(stock(product)).as("재고 5 - 2 - 1 + 첫 취소 복구 2, 거절된 요청은 복구하지 않는다").isEqualTo(4);
     }
 
     @Test

@@ -318,6 +318,9 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         assertThatThrownBy(() -> stateService().startPaying(command(order, "key-2", "payment-key-2")))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS));
+        assertThat(paymentRepository.count()).as("거절된 선점은 결제 시도를 추가하지 않는다").isEqualTo(1);
+        assertThat(stock(product)).as("재고는 첫 선점에서 1번만 차감된다").isEqualTo(4);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYING);
     }
 
     /**
