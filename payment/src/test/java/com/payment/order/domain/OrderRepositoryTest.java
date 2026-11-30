@@ -36,7 +36,7 @@ class OrderRepositoryTest extends IntegrationTestSupport {
         Product product = productRepository.save(Product.create("키보드", 10_000, 5));
 
         // when
-        Order saved = orderRepository.saveAndFlush(Order.create(100L, product, 3));
+        Order saved = orderRepository.saveAndFlush(Order.create(100L, List.of(new OrderLine(product, 3))));
 
         // then
         Order found = orderRepository.findById(saved.getId()).orElseThrow();

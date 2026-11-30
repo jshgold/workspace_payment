@@ -19,6 +19,7 @@ import java.util.function.Function;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
@@ -48,6 +49,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.util.ClassUtils;
 
 /**
@@ -68,6 +70,10 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     @Autowired
     protected OrderRepository orderRepository;
 
+
+    @Autowired
+    protected JdbcTemplate jdbcTemplate;
+
     @Autowired
     protected PaymentRepository paymentRepository;
 
@@ -87,6 +93,7 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -480,7 +487,7 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product, int quantity) {
-        return orderRepository.save(Order.create(100L, product, quantity));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, quantity))));
     }
 
     private void setStock(Product product, int stock) {

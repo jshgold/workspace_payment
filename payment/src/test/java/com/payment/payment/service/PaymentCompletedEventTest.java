@@ -11,11 +11,13 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentCompletedEvent;
@@ -85,6 +87,7 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -227,7 +230,7 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product, int quantity) {
-        return orderRepository.save(Order.create(100L, product, quantity));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, quantity))));
     }
 
     private OrderStatus orderStatus(Order order) {

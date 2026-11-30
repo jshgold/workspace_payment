@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
@@ -108,6 +109,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     void cleanUp() {
         jdbcTemplate.execute("DELETE FROM payment_cancel");
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -820,7 +822,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product) {
-        return orderRepository.save(Order.create(100L, product, QUANTITY));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
     }
 
     private int stock(Product product) {

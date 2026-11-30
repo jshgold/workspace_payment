@@ -120,14 +120,6 @@ public class Order {
         return order;
     }
 
-    /**
-     * TODO 5-3 7번에서 제거: 단일 상품 주문을 만드는 기존 테스트가 컴파일되도록 둔 임시 연결.
-     * 테스트를 새 형식으로 바꾼 뒤 지운다.
-     */
-    public static Order create(Long memberId, Product product, int quantity) {
-        return create(memberId, List.of(new OrderLine(product, quantity)));
-    }
-
     /** 읽기 전용 항목 목록. 항목 추가·삭제는 {@link #create}에서만 한다. */
     public List<OrderItem> getItems() {
         return Collections.unmodifiableList(items);

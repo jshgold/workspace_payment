@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentRepository;
@@ -87,6 +88,7 @@ class ReconciliationThroughputMeasurementTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -170,7 +172,7 @@ class ReconciliationThroughputMeasurementTest extends IntegrationTestSupport {
         fakePaymentClient.willTimeout();
         List<Order> created = new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
-            Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+            Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
             catchThrowable(() -> approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                     "payment-key-" + order.getId()));
             created.add(order);

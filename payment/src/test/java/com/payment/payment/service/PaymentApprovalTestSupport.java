@@ -15,6 +15,7 @@ import java.util.function.IntFunction;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
@@ -37,6 +38,7 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * 멱등키와 중복 결제 방지를 실제 MySQL과 가짜 PG로 검증하는 공통 틀. (3-4)
@@ -60,6 +62,10 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
     @Autowired
     protected OrderRepository orderRepository;
 
+
+    @Autowired
+    protected JdbcTemplate jdbcTemplate;
+
     @Autowired
     protected PaymentRepository paymentRepository;
 
@@ -81,6 +87,7 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -344,7 +351,7 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
     }
 
     private Order saveOrder(Product product) {
-        return orderRepository.save(Order.create(100L, product, QUANTITY));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
     }
 
     private int stock(Product product) {
