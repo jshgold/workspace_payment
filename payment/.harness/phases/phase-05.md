@@ -51,7 +51,7 @@
     1. [x] 문서: `intent.md` 2·3·4·5·6·7절, 이 파일
     2. [x] Flyway `V14`: `order_item` 생성(FK, `uk_order_item_order_product`, `quantity > 0`, `unit_price > 0`, `cancel_status` CHECK) → 이관(단가 = `total_price / quantity`, 주문이 `CANCELED`면 항목 `CANCELED`, 아니면 `NOT_CANCELED`) → `orders.product_id`·`quantity`와 FK·인덱스·CHECK 삭제
     3. [x] 도메인: `OrderItem`, `OrderItemCancelStatus`. `Order.create`는 모든 항목을 검사해 부족한 상품을 모은 뒤 한 번에 거절. 주문 `→ CANCELED` 전이(`markCanceled`, `confirmCanceledByReconciliation`)가 전 항목 `cancel_status`도 바꿈
-    4. [ ] 주문 생성 API: `CreateOrderRequest.items`(`@NotEmpty`, `@Size(max = 20)`, 항목 `@Valid`), 상품은 `findAllById` 한 번(반복문 안 쿼리 금지), `OrderResponse`에 항목 목록, 예외 핸들러에 품절 목록 매핑
+    4. [x] 주문 생성 API: `CreateOrderRequest.items`(`@NotEmpty`, `@Size(max = 20)`, 항목 `@Valid`), 상품은 `findAllById` 한 번(반복문 안 쿼리 금지), `OrderResponse`에 항목 목록, 예외 핸들러에 품절 목록 매핑
     5. [ ] 결제 시작 재고 차감: 락 전 조회는 `IN` 스냅샷 한 번, 락은 `WHERE id IN (...) ORDER BY id FOR UPDATE`, 전부 검사 후 전부 차감
     6. [ ] 재고 복구 4곳(승인 실패 `PessimisticLockPaymentStateService.fail`, 취소 완료 `PaymentCancelStateService`, 승인 대사·취소 대사 `PaymentReconciliationStateService`)이 같은 "id 오름차순 잠금 후 복구" 메서드를 씀
     7. [ ] 기존 테스트: 단일 상품 주문을 만드는 테스트(약 9개 파일)를 새 요청 형식으로 바꿈. 동작은 같아야 함(회귀 확인)

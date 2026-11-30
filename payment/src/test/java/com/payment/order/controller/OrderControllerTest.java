@@ -9,16 +9,30 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import static org.hamcrest.Matchers.hasItem;
+
 import java.time.LocalDateTime;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Stream;
 
 import com.payment.common.exception.GlobalExceptionHandler;
+import com.payment.common.exception.BusinessException;
+import com.payment.common.exception.ErrorCode;
+import com.payment.order.domain.OrderItemCancelStatus;
 import com.payment.order.domain.OrderStatus;
+import com.payment.order.domain.StockShortage;
+import com.payment.order.domain.StockShortageException;
+import com.payment.order.domain.StockShortageReason;
 import com.payment.order.dto.CreateOrderRequest;
 import com.payment.order.dto.OrderResponse;
 import com.payment.order.service.OrderService;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -37,52 +51,101 @@ class OrderControllerTest {
     OrderService orderService;
 
     @Test
-    @DisplayName("올바른 요청이면 201과 Location 헤더, PENDING 주문을 응답한다")
+    @DisplayName("상품 2개 요청이면 201과 Location 헤더, 항목 2개가 담긴 PENDING 주문을 응답한다")
     void createSuccess() throws Exception {
         // given
         given(orderService.create(any(CreateOrderRequest.class)))
-                .willReturn(new OrderResponse(1L, "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001", 100L, 1L, 2, 20_000L,
-                        OrderStatus.PENDING, LocalDateTime.now()));
+                .willReturn(new OrderResponse(1L, "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001", 100L,
+                        List.of(new OrderResponse.ItemResponse(1L, 2, 10_000L, OrderItemCancelStatus.NOT_CANCELED),
+                                new OrderResponse.ItemResponse(2L, 1, 3_000L, OrderItemCancelStatus.NOT_CANCELED)),
+                        23_000L, OrderStatus.PENDING, LocalDateTime.now()));
 
         // when // then
         mockMvc.perform(post("/api/orders")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"memberId": 100, "productId": 1, "quantity": 2}
+                                {"memberId": 100, "items": [{"productId": 1, "quantity": 2}, {"productId": 2, "quantity": 1}]}
                                 """))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location", "/api/orders/1"))
                 .andExpect(jsonPath("$.status").value("PENDING"))
                 .andExpect(jsonPath("$.orderNo").value("0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001"))
-                .andExpect(jsonPath("$.totalPrice").value(20000));
+                .andExpect(jsonPath("$.totalPrice").value(23000))
+                .andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].productId").value(1))
+                .andExpect(jsonPath("$.items[0].unitPrice").value(10000))
+                .andExpect(jsonPath("$.items[0].cancelStatus").value("NOT_CANCELED"));
     }
 
-    @Test
-    @DisplayName("필수값 누락이나 0 이하 수량은 400이고 서비스를 호출하지 않는다")
-    void createInvalid() throws Exception {
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("invalidRequests")
+    @DisplayName("회원 ID 누락, 항목 없음·빈 목록·21개, 항목 안의 상품 ID 누락·수량 0은 400이고 서비스를 호출하지 않는다")
+    void createInvalid(String name, String body, String field) throws Exception {
         // when // then
         mockMvc.perform(post("/api/orders")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("""
-                                {"productId": 1, "quantity": 0}
-                                """))
-                .andExpect(status().isBadRequest());
+                        .content(body))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.INVALID_INPUT.getCode()))
+                .andExpect(jsonPath("$.errors[*].field").value(hasItem(field)))
+                .andExpect(jsonPath("$.stockShortages").doesNotExist());
         verify(orderService, never()).create(any());
     }
 
+    static Stream<Arguments> invalidRequests() {
+        String item = "{\"productId\": 1, \"quantity\": 1}";
+        String twentyOne = String.join(",", Collections.nCopies(21, item));
+        return Stream.of(
+                Arguments.of("회원 ID 누락", "{\"items\": [" + item + "]}", "memberId"),
+                Arguments.of("items 누락", "{\"memberId\": 100}", "items"),
+                Arguments.of("items 빈 목록", "{\"memberId\": 100, \"items\": []}", "items"),
+                Arguments.of("items 21개", "{\"memberId\": 100, \"items\": [" + twentyOne + "]}", "items"),
+                Arguments.of("상품 ID 누락", "{\"memberId\": 100, \"items\": [{\"quantity\": 1}]}", "items[0].productId"),
+                Arguments.of("두 번째 항목 수량 0", "{\"memberId\": 100, \"items\": [" + item
+                        + ", {\"productId\": 2, \"quantity\": 0}]}", "items[1].quantity"));
+    }
+
     @Test
-    @DisplayName("재고 부족으로 도메인이 IllegalStateException을 던지면 409를 응답한다")
-    void createConflict() throws Exception {
+    @DisplayName("주문할 수 없는 상품이 2개면 409 STOCK_NOT_AVAILABLE과 stockShortages에 두 상품의 id·요청 수량·현재 재고·사유를 응답한다")
+    void createStockShortage() throws Exception {
         // given
         given(orderService.create(any(CreateOrderRequest.class)))
-                .willThrow(new IllegalStateException("재고가 부족합니다."));
+                .willThrow(new StockShortageException(List.of(
+                        new StockShortage(2L, 3, 1, StockShortageReason.OUT_OF_STOCK),
+                        new StockShortage(3L, 1, 0, StockShortageReason.NOT_ON_SALE))));
 
         // when // then
         mockMvc.perform(post("/api/orders")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"memberId": 100, "productId": 1, "quantity": 99}
+                                {"memberId": 100, "items": [{"productId": 1, "quantity": 1}, {"productId": 2, "quantity": 3}, {"productId": 3, "quantity": 1}]}
                                 """))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value(ErrorCode.STOCK_NOT_AVAILABLE.getCode()))
+                .andExpect(jsonPath("$.stockShortages.length()").value(2))
+                .andExpect(jsonPath("$.stockShortages[0].productId").value(2))
+                .andExpect(jsonPath("$.stockShortages[0].requestedQuantity").value(3))
+                .andExpect(jsonPath("$.stockShortages[0].availableStock").value(1))
+                .andExpect(jsonPath("$.stockShortages[0].reason").value("OUT_OF_STOCK"))
+                .andExpect(jsonPath("$.stockShortages[1].productId").value(3))
+                .andExpect(jsonPath("$.stockShortages[1].reason").value("NOT_ON_SALE"));
+    }
+
+    @Test
+    @DisplayName("없는 상품 id가 있으면 404 PRODUCT_NOT_FOUND이고 stockShortages는 응답에 없다")
+    void createProductNotFound() throws Exception {
+        // given
+        given(orderService.create(any(CreateOrderRequest.class)))
+                .willThrow(new BusinessException(ErrorCode.PRODUCT_NOT_FOUND, "상품을 찾을 수 없습니다. 상품 ID: [99]"));
+
+        // when // then
+        mockMvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"memberId": 100, "items": [{"productId": 99, "quantity": 1}]}
+                                """))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PRODUCT_NOT_FOUND.getCode()))
+                .andExpect(jsonPath("$.stockShortages").doesNotExist());
     }
 }

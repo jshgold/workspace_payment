@@ -22,7 +22,7 @@ new_product() {
   curl -s -X POST $BASE/api/products -H $J -d "{\"name\":\"t1-$1-$(date +%s)-$RANDOM\",\"price\":10000,\"stock\":1}" | jq -r .id
 }
 new_order() {
-  curl -s -X POST $BASE/api/orders -H $J -d "{\"memberId\":$2,\"productId\":$1,\"quantity\":1}" | jq -c '{id,totalPrice}'
+  curl -s -X POST $BASE/api/orders -H $J -d "{\"memberId\":$2,\"items\":[{\"productId\":$1,\"quantity\":1}]}" | jq -c '{id,totalPrice}'
 }
 approve() {
   local name=$1 order=$2
