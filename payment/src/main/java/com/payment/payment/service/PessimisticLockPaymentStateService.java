@@ -1,6 +1,5 @@
 package com.payment.payment.service;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Function;
@@ -9,7 +8,6 @@ import java.util.stream.Collectors;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
-import com.payment.order.domain.OrderItem;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
@@ -44,6 +42,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
     private final PaymentRepository paymentRepository;
+    private final OrderStockService orderStockService;
     private final PaymentReplayer replayer;
     private final ApplicationEventPublisher eventPublisher;
 
@@ -77,7 +76,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         // 통과했어도 스냅샷은 낡았을 수 있으므로 락을 잡은 뒤 최신 값으로 다시 판정한다.
         // 모든 상품 행을 id 오름차순으로 잠그고 → 전부 검사하고 → 전부 충분할 때만 전부 차감한다.
         // 거절은 롤백이 아니라 실패 기록 후 커밋이므로, 일부를 차감한 뒤 거절하면 그 재고가 샌다. (intent.md 5절)
-        Map<Long, Product> products = findProductsForUpdate(order);
+        Map<Long, Product> products = orderStockService.lockProducts(order);
         boolean allAvailable = order.getItems().stream()
                 .allMatch(item -> products.get(item.getProductId()).canDecreaseStock(item.getQuantity()));
         if (!allAvailable) {
@@ -111,15 +110,14 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         return PaymentResponse.of(order, payment);
     }
 
-    /** 잠그는 순서는 startPaying과 같이 orders → product다. */
+    /** 잠그는 순서는 startPaying과 같이 orders → product(id 오름차순)다. */
     @Override
     @Transactional
     public void fail(Long orderId, ErrorCode failureCode, Long approvedAmount) {
         Order order = findOrderForUpdate(orderId);
         order.markFailed();
         findPayment(orderId).fail(failureCode, approvedAmount);
-        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        findProductForUpdate(order.getItems().getFirst().getProductId()).increaseStock(order.getItems().getFirst().getQuantity());
+        orderStockService.restore(order);
     }
 
     @Override
@@ -138,11 +136,12 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
 
     /**
      * 락 없이 한 번에 읽은 값으로 "확실히 차감할 수 없는 항목이 하나라도 있음"만 판정한다. (IN 조회 한 번)
-     * 없는 상품은 여기서 판정하지 않고 락 조회({@link #findProductsForUpdate})의 PRODUCT_NOT_FOUND로 넘긴다.
+     * 없는 상품은 여기서 판정하지 않고 락 조회({@link OrderStockService#lockProducts})의 PRODUCT_NOT_FOUND로 넘긴다.
      * 스냅샷이 낡아 실제로는 재고가 복구됐는데 거절하는 경우는 감수한다. (문서 5-2)
      */
     private boolean isSurelyOutOfStock(Order order) {
-        Map<Long, ProductStockSnapshot> snapshots = productRepository.findStockSnapshots(productIdsOf(order)).stream()
+        Map<Long, ProductStockSnapshot> snapshots = productRepository.findStockSnapshots(
+                order.getItems().stream().map(item -> item.getProductId()).toList()).stream()
                 .collect(Collectors.toMap(ProductStockSnapshot::id, Function.identity()));
         return order.getItems().stream().anyMatch(item -> {
             ProductStockSnapshot snapshot = snapshots.get(item.getProductId());
@@ -150,35 +149,10 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         });
     }
 
-    /**
-     * 주문의 모든 상품 행을 id 오름차순으로 한 번에 잠근다. (intent.md 5절 잠금 순서: orders → 상품 id 오름차순)
-     * 하나라도 없으면 PRODUCT_NOT_FOUND다. (상품은 소프트 삭제라 정상 흐름에서는 생기지 않는다)
-     */
-    private Map<Long, Product> findProductsForUpdate(Order order) {
-        List<Long> productIds = productIdsOf(order);
-        Map<Long, Product> products = productRepository.findAllByIdInForUpdate(productIds).stream()
-                .collect(Collectors.toMap(Product::getId, Function.identity()));
-        if (products.size() != productIds.size()) {
-            throw new BusinessException(ErrorCode.PRODUCT_NOT_FOUND);
-        }
-        return products;
-    }
-
-    private List<Long> productIdsOf(Order order) {
-        return order.getItems().stream()
-                .map(OrderItem::getProductId)
-                .sorted()
-                .toList();
-    }
 
     private Payment findPayment(Long orderId) {
         return paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new IllegalStateException("결제 시도 기록이 없는 주문입니다. orderId=" + orderId));
-    }
-
-    private Product findProductForUpdate(Long productId) {
-        return productRepository.findByIdForUpdate(productId)
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
     }
 
     private Order findOrderForUpdate(Long orderId) {

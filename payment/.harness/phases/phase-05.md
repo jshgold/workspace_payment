@@ -53,7 +53,7 @@
     3. [x] 도메인: `OrderItem`, `OrderItemCancelStatus`. `Order.create`는 모든 항목을 검사해 부족한 상품을 모은 뒤 한 번에 거절. 주문 `→ CANCELED` 전이(`markCanceled`, `confirmCanceledByReconciliation`)가 전 항목 `cancel_status`도 바꿈
     4. [x] 주문 생성 API: `CreateOrderRequest.items`(`@NotEmpty`, `@Size(max = 20)`, 항목 `@Valid`), 상품은 `findAllById` 한 번(반복문 안 쿼리 금지), `OrderResponse`에 항목 목록, 예외 핸들러에 품절 목록 매핑
     5. [x] 결제 시작 재고 차감: 락 전 조회는 `IN` 스냅샷 한 번, 락은 `WHERE id IN (...) ORDER BY id FOR UPDATE`, 전부 검사 후 전부 차감
-    6. [ ] 재고 복구 4곳(승인 실패 `PessimisticLockPaymentStateService.fail`, 취소 완료 `PaymentCancelStateService`, 승인 대사·취소 대사 `PaymentReconciliationStateService`)이 같은 "id 오름차순 잠금 후 복구" 메서드를 씀
+    6. [x] 재고 복구 4곳(승인 실패 `PessimisticLockPaymentStateService.fail`, 취소 완료 `PaymentCancelStateService`, 승인 대사·취소 대사 `PaymentReconciliationStateService`)이 같은 "id 오름차순 잠금 후 복구" 메서드를 씀
     7. [ ] 기존 테스트: 단일 상품 주문을 만드는 테스트(약 9개 파일)를 새 요청 형식으로 바꿈. 동작은 같아야 함(회귀 확인)
     8. [ ] 새 테스트: 2개 이상 상품의 승인·실패·취소·승인 대사·취소 대사 재고 / A 충분·B 부족 → 전체 `FAILED`, A 재고 그대로 / 생성 시 품절 상품 2개가 목록에 함께 담김 / 취소 완료 후 전 항목 `CANCELED` / [A,B]·[B,A] 동시 주문에 데드락 없음·재고 음수 없음 / 데드락 재현
     9. [ ] 검증: 컴파일, 결제·주문 패키지 테스트, 남은 phase-02 락 전략 테스트, `ddl-auto: validate`로 앱 기동

@@ -18,7 +18,6 @@ import com.payment.payment.domain.PaymentCancelRepository;
 import com.payment.payment.domain.PaymentCancelStatus;
 import com.payment.payment.domain.PaymentCompletedEvent;
 import com.payment.payment.domain.PaymentRepository;
-import com.payment.product.domain.ProductRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -34,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 확정할 때 주문마다 {@code FOR UPDATE} → 현재 상태 재확인 → 도메인 메서드로 전이한다.
  * 고른 뒤 다른 경로(다른 대사 회차 등)가 먼저 확정했으면 상태가 달라져 있으므로 건너뛴다({@code false}). 그래서 한 번만 반영된다.
  * <p>
- * 잠그는 순서는 승인·취소와 같은 <b>orders → product</b>다.
+ * 잠그는 순서는 승인·취소와 같은 <b>orders → product(id 오름차순)</b>다. 상품 잠금은 {@link OrderStockService}가 맡는다.
  */
 @Slf4j
 @Service
@@ -46,7 +45,7 @@ public class PaymentReconciliationStateService {
     private static final List<PaymentCancelStatus> OPEN_CANCEL_STATUSES = List.of(PaymentCancelStatus.REQUESTED, PaymentCancelStatus.UNKNOWN);
 
     private final OrderRepository orderRepository;
-    private final ProductRepository productRepository;
+    private final OrderStockService orderStockService;
     private final PaymentRepository paymentRepository;
     private final PaymentCancelRepository paymentCancelRepository;
     private final ApplicationEventPublisher eventPublisher;
@@ -123,10 +122,7 @@ public class PaymentReconciliationStateService {
         }
         order.confirmFailedByReconciliation();
         payment.confirmFailedByReconciliation(failureCode, approvedAmount);
-        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        productRepository.findByIdForUpdate(order.getItems().getFirst().getProductId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND))
-                .increaseStock(order.getItems().getFirst().getQuantity());
+        orderStockService.restore(order);
         return true;
     }
 
@@ -156,10 +152,7 @@ public class PaymentReconciliationStateService {
         attempt.confirmCompletedByReconciliation();
         order.confirmCanceledByReconciliation();
         findPayment(target.orderId()).cancel();
-        // TODO 5-3 6번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        productRepository.findByIdForUpdate(order.getItems().getFirst().getProductId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND))
-                .increaseStock(order.getItems().getFirst().getQuantity());
+        orderStockService.restore(order);
         return true;
     }
 
