@@ -78,8 +78,10 @@
     - [x] 본 측정 A~C: `zsh k6/perf/run-burst.sh build/perf/burst` → `python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log` (2026-11-30 23:50~23:51, 코드 `b353dca`(src는 `87c3aa5`와 같음). 44회 모두 정합성 통과, 데드락 0. X2-same w·1회차만 약 800ms로 튐 → X2만 재측정(12-01 00:03, `build/perf/burst-x2`): 이번엔 X2-mixed 3회차가 982ms로 튐. 순서와 무관하게 가끔 튀는 것으로 보임, 원인 미확인)
     - [x] 추가 측정 (사용자 요청, 12-01): 요청 1,000건 × 항목 1/20 × 분산/공유 → `build/perf/burst-1000`, 문서 3-4절. M20-1000-공유 p95 4.9초로 기준 1초 초과
     - [x] 가상 스레드 실험 (12-01 00:33~00:35): 서버 옵션 `--spring.threads.virtual.enabled=true` 하나만 더해 1,000건 4개를 `build/perf/burst-1000-vt`로 측정. 16회 정합성 통과, 데드락 0. S1000-분산만 빨라짐(평균 1,062 → 846ms), 나머지는 평균이 늘었음(M20-1000-공유 2,990 → 5,009ms, 최대는 5.3 → 5.4초로 비슷). 예상 중 "공유는 그대로"가 틀림. 서버는 원래 옵션으로 되돌림. 결과는 `payment-performance-burst.md` 3-5절·4절
-    - [ ] 본 측정 D: A~C 결과를 본 뒤 따로 시작 (약 2시간 10분)
-    - [ ] 결과 문서 `docs/evidence/` — A~C는 `docs/evidence/payment-performance-burst.md` 작성 (2026-12-01). D는 측정 후 새 문서
+    - [x] 본 측정 D (12-01 00:49~02:50, 코드 `b0f8abc`(src는 `87c3aa5`와 같음), `build/perf/throughput`, 서버 로그 `build/perf/server-throughput.log`): 16회 정합성 통과, 데드락 0, 실패 응답 0. 회차별 한계(건/초) T1-분산 300/100/200, T1-공유 100/100/200, T5-분산 200/200/200, T5-공유 100/100/100. **이상:** T1-분산 워밍업은 500건/초까지 p95 약 319ms로 통과했는데 본 측정 3회는 200건/초부터 느려짐(같은 부하에서 주문 생성 p95 2.6 → 약 400ms). 원인 미확인
+    - [ ] 결과 문서 `docs/evidence/` — A~C는 `docs/evidence/payment-performance-burst.md` 작성 (2026-12-01). D는 `docs/evidence/payment-performance-throughput.md` 작성 (2026-12-01). 첫 회차만 빠른 이상(열 스로틀링 추정 등)의 원인을 가리기 전이라 한계값은 확정하지 않음
+    - [x] 추가 실험 (사용자 요청, 12-01 03:33~03:42): DB만 원격 서버(인터넷 너머, TCP 왕복 중앙값 16ms)로 옮겨 T1-분산 1회 → 약 25건/초에서 멈춤(첫 단계 50 미만). 본 측정이 아니라 인프라 배치 실험으로 분리해 `payment-performance-throughput.md` 부록 A에 기록. DB 직접 조회로 정합성 확인(k6 끝 확인은 진행 중 요청을 버려서 어긋남). 서버 기동 명령에 `PERF_DB_HOST` 추가(`performance-test-scenarios.md` 6절)
+    - [ ] D 재측정 (사용자 결정, 12-01 새벽: 노트북을 식히고 나눠서 잰다). 먼저 식힌 상태 + 새 서버로 T1-분산 2회를 연달아 재서 첫 회차만 빠른 현상이 다시 나오는지 본다. 다시 나오면 회차 사이에 쉬는 시간을 두고 4개 시나리오를 다시 잰다. 회차마다 `pmset -g therm`, `docker stats`, InnoDB 상태를 남긴다
     - 서버는 반드시 `--spring.profiles.active=local`로 띄운다. 빼면 `.env` 때문에 toss 프로필로 뜬다 (문서 6절 "실행")
     - 측정 서버는 평소 꺼 둔다. 측정을 시작할 때 Claude가 문서 6절 명령으로 띄우고, 끝나면 끈다 (사용자 지시, 2026-12-01)
   - **완료 조건:** 정한 시나리오를 워밍업 1회 + 본 측정 3회씩 재서 기록했고, 모든 실행에서 음수 재고·데드락·예상 밖 에러가 없다.

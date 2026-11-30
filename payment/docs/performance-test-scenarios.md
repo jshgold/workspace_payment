@@ -148,7 +148,10 @@
 # 서버 (가짜 PG 300ms, SQL 로그 끔, 스케줄러 끔, DB payment_perf). 로그를 파일로 남긴다
 # --spring.profiles.active=local 필수: 빼면 .env의 프로필(toss)로 떠서 실제 토스를 부른다. (2026-11-30 동작 확인 때 한 번 그렇게 떴다)
 # 기동 후 GET /api/fake-pg/stats 가 200인지 확인하고 k6를 돌린다
-./gradlew bootRun --console=plain --args='--spring.profiles.active=local --spring.datasource.url=jdbc:mysql://localhost:3306/payment_perf?characterEncoding=UTF-8&serverTimezone=Asia/Seoul --app.pg.fake.delay=300ms --app.scheduling.enabled=false --logging.level.org.hibernate.SQL=info --logging.level.org.hibernate.orm.jdbc.bind=info' > build/perf/server.log 2>&1
+# DB 위치: 기본은 맥북 MySQL(localhost). 원격 서버 DB로 재려면 PERF_DB_HOST=<서버IP>를 앞에 붙인다.
+#   .env의 DB_HOST(평소 개발용)와 이름을 나눈 이유: DB_HOST를 쓰면 .env 값 때문에 측정 DB 위치가 말없이 바뀐다. DB 위치는 측정 변수라서 명시할 때만 바꾼다.
+#   ${PERF_DB_HOST:localhost}는 셸이 아니라 Spring이 치환한다 (작은따옴표 안이라 셸은 건드리지 않음)
+./gradlew bootRun --console=plain --args='--spring.profiles.active=local --spring.datasource.url=jdbc:mysql://${PERF_DB_HOST:localhost}:3306/payment_perf?characterEncoding=UTF-8&serverTimezone=Asia/Seoul --app.pg.fake.delay=300ms --app.scheduling.enabled=false --logging.level.org.hibernate.SQL=info --logging.level.org.hibernate.orm.jdbc.bind=info' > build/perf/server.log 2>&1
 
 zsh k6/perf/run-burst.sh build/perf/burst                      # A~C 전체
 SMOKE=true zsh k6/perf/run-throughput.sh build/perf/smoke T1-dist   # D 동작 확인
