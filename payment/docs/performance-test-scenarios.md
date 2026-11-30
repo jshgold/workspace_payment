@@ -113,15 +113,17 @@
 | 코드 | 조건 | 확인할 것 |
 |---|---|---|
 | **T1-분산** | 상품 1,000 × 재고 1,000, 항목 1, 반복 i → 상품 i % 1,000 | 상품 행 경합 없는 처리량 한계 |
-| **T1-공유** | 상품 1 × 재고 100,000, 항목 1 | 인기 상품 하나에 몰릴 때의 한계 |
+| **T1-공유** | 상품 1 × 재고 1,000,000, 항목 1 | 인기 상품 하나에 몰릴 때의 한계 |
 | **T5-분산** | 상품 1,000 × 재고 1,000, 항목 5, 반복 i → 상품 (5i ~ 5i+4) % 1,000 | 항목 5개일 때 한계 (T1-분산과 비교) |
-| **T5-공유** | 상품 5 × 재고 100,000, 항목 5 | 같은 행 5개에 몰릴 때의 한계 |
+| **T5-공유** | 상품 5 × 재고 1,000,000, 항목 5 | 같은 행 5개에 몰릴 때의 한계 |
+
+- 공유 재고는 한 번 실행의 요청(약 10만 7천 건)보다 넉넉하게 100만으로 둔다.
 
 - T5-분산은 반복 i와 i+200이 같은 상품을 쓴다. 동시에 진행 중인 요청이 200건 아래면 겹치지 않는다. 한계 근처에서 겹치기 시작하면 결과 문서에 적는다.
 
 **한계 판단:** 아래 중 **먼저 걸리는 단계의 바로 앞 단계**를 그 시나리오의 한계로 본다.
 1. 그 단계의 초당 결제 완료 수가 목표 요청 수의 95% 아래로 떨어진다.
-2. `dropped_iterations`가 생긴다. (보낼 VU가 모자람 = 서버가 밀림)
+2. 밀림: 그 단계에서 **시작한 반복이 목표(초당 요청 수 × 60초)보다 1% 넘게 적다.** k6는 VU(최대 1,000)가 모자라면 반복을 버린다(`dropped_iterations`). 이 지표는 단계별로 나뉘지 않아서, 단계별로는 "시작한 반복 수"로 대신 센다. 전체 `dropped_iterations`도 함께 남긴다.
 3. 승인 p95가 **1초**를 넘는다.
 
 **예상 (확인 안 함):** 커넥션 10개, 요청당 DB 작업 약 30ms(주문 생성 포함하면 더 김)로 보면 10 ÷ 0.03 ≈ 초당 300건 안팎이 상한이다. 주문 생성이 커넥션을 함께 쓰므로 그보다 낮을 수 있다. T5는 T1보다, 공유는 분산보다 낮을 것이다.
@@ -130,15 +132,29 @@
 
 **순서:** A → B → C → D. 앞 단계가 기준선이 되므로 바꾸지 않는다. 각 시나리오는 워밍업 1회 + 본 측정 3회.
 
-**스크립트 (새로 작성, `k6/perf/`)**
+**스크립트 (새로 작성, `k6/perf/`)** — 결과 파일 이름의 시나리오 코드는 영문이다. (분산 `dist`, 공유 `shared`, 같은순서 `same`, 섞은순서 `mixed`)
 | 파일 | 용도 | 옵션 |
 |---|---|---|
-| `burst.js` | A ~ C | 상품 수, 재고, 항목 수, 요청 수, 겹침(`distinct`/`shared`), 순서 섞기 |
-| `throughput.js` | D | 상품 수, 재고, 항목 수, 단계 목록, p95 기준값 |
-| `run-burst.sh`, `run-throughput.sh` | 시나리오 순서대로 실행, 결과를 실행 폴더에 저장 | |
+| `burst.js` | A ~ C | `PRODUCTS`, `STOCK`, `ITEMS`, `REQUESTS`, `OVERLAP`(`distinct`/`shared`), `MIX_ORDER` |
+| `throughput.js` | D | `PRODUCTS`, `STOCK`, `ITEMS`, `OVERLAP`, `STAGES`, `HOLD`, `RAMP`, `P95_LIMIT_MS`, `MAX_VUS` |
+| `run-burst.sh`, `run-throughput.sh` | 시나리오를 문서 순서대로 워밍업 1회 + 본 측정 3회 실행, 결과를 `<결과 폴더>/<코드>-<회차>.json`·`.log`로 저장, 커밋 해시를 `meta.txt`에 기록 | 시나리오 코드를 넘기면 그것만 |
+| `summarize.py` | 본 측정 회차만 모아 마크다운 표로 출력, 서버 로그를 주면 데드락(1213) 흔적을 센다 | |
 
-- 두 스크립트 모두 끝날 때 재고·PG 호출 수·비정상 응답을 확인해 출력한다. (4절 마지막 세 줄)
-- 스크립트 동작은 S1, M5-1, T1-분산 짧은 버전(단계당 10초)으로 먼저 확인한 뒤 본 측정에 들어간다.
+- 두 스크립트 모두 끝날 때 재고·PG 호출 수·비정상 응답을 확인해 `RESULT` 줄에 출력한다. (4절 마지막 세 줄)
+- 스크립트 동작은 S1, M5-1, T1-분산 짧은 버전(`SMOKE=true`, 50건/초 10초)으로 먼저 확인한 뒤 본 측정에 들어간다.
+
+**실행**
+```
+# 서버 (가짜 PG 300ms, SQL 로그 끔, 스케줄러 끔, DB payment_perf). 로그를 파일로 남긴다
+# --spring.profiles.active=local 필수: 빼면 .env의 프로필(toss)로 떠서 실제 토스를 부른다. (2026-11-30 동작 확인 때 한 번 그렇게 떴다)
+# 기동 후 GET /api/fake-pg/stats 가 200인지 확인하고 k6를 돌린다
+./gradlew bootRun --console=plain --args='--spring.profiles.active=local --spring.datasource.url=jdbc:mysql://localhost:3306/payment_perf?characterEncoding=UTF-8&serverTimezone=Asia/Seoul --app.pg.fake.delay=300ms --app.scheduling.enabled=false --logging.level.org.hibernate.SQL=info --logging.level.org.hibernate.orm.jdbc.bind=info' > build/perf/server.log 2>&1
+
+zsh k6/perf/run-burst.sh build/perf/burst                      # A~C 전체
+SMOKE=true zsh k6/perf/run-throughput.sh build/perf/smoke T1-dist   # D 동작 확인
+zsh k6/perf/run-throughput.sh build/perf/throughput            # D 전체 (약 2시간 10분)
+python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log
+```
 
 ## 7. 정할 것
 

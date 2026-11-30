@@ -70,6 +70,15 @@
   - k6 스크립트는 기존 것을 재활용하지 않고 `k6/perf/`에 새로 짠다 (사용자 결정, 2026-11-30). 비즈니스 코드는 바꾸지 않는다 (계측용 로그·옵션만 허용)
   - 실행 방법은 `docs/troubleshooting/measurement-guide.md` 4절을 따른다. 측정 전에 확인할 것·방법·예상을 먼저 설명한다.
   - 결과는 `docs/evidence/`에 새 문서로 남긴다. ("무슨 문제 → 그래서 만든 테스트 → 결과 → 알게 된 것")
+  - **진행 상태 (2026-11-30)**
+    - [x] 시나리오 문서 확정 (목적 3개, p95 1초, 단계 50~500건/초 × 1분, 워밍업 1 + 본 측정 3). 시나리오 묶음 A 기준선 / B 항목 수 / C 담는 순서 / D 처리량 한계
+    - [x] 스크립트 작성: `k6/perf/` (`burst.js`, `throughput.js`, `run-burst.sh`, `run-throughput.sh`, `summarize.py`)
+    - [x] 측정용 DB `payment_perf` (사용자 생성, V1~V14)
+    - [x] 동작 확인만 함 (S1, M5-1, X2-mixed, T1-dist SMOKE → 모두 정합성 통과, 숫자는 쓰지 않음. `build/perf/smoke-*`)
+    - [ ] 본 측정 A~C: `zsh k6/perf/run-burst.sh build/perf/burst` → `python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log` (사용자 승인 후)
+    - [ ] 본 측정 D: A~C 결과를 본 뒤 따로 시작 (약 2시간 10분)
+    - [ ] 결과 문서 `docs/evidence/`
+    - 서버는 반드시 `--spring.profiles.active=local`로 띄운다. 빼면 `.env` 때문에 toss 프로필로 뜬다 (문서 6절 "실행")
   - **완료 조건:** 정한 시나리오를 워밍업 1회 + 본 측정 3회씩 재서 기록했고, 모든 실행에서 음수 재고·데드락·예상 밖 에러가 없다.
   - **학습 포인트:** 한 주문이 잠그는 상품 행이 늘면 무엇이 늘어나나(락 보유 시간, 커넥션 점유 시간)? 병목이 커넥션 풀에서 상품 행 락으로 옮겨가는 지점이 있나?
 
