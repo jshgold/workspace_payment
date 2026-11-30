@@ -75,9 +75,11 @@
     - [x] 스크립트 작성: `k6/perf/` (`burst.js`, `throughput.js`, `run-burst.sh`, `run-throughput.sh`, `summarize.py`)
     - [x] 측정용 DB `payment_perf` (사용자 생성, V1~V14)
     - [x] 동작 확인만 함 (S1, M5-1, X2-mixed, T1-dist SMOKE → 모두 정합성 통과, 숫자는 쓰지 않음. `build/perf/smoke-*`)
-    - [ ] 본 측정 A~C: `zsh k6/perf/run-burst.sh build/perf/burst` → `python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log` (사용자 승인 후)
+    - [x] 본 측정 A~C: `zsh k6/perf/run-burst.sh build/perf/burst` → `python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log` (2026-11-30 23:50~23:51, 코드 `b353dca`(src는 `87c3aa5`와 같음). 44회 모두 정합성 통과, 데드락 0. X2-same w·1회차만 약 800ms로 튐 → X2만 재측정(12-01 00:03, `build/perf/burst-x2`): 이번엔 X2-mixed 3회차가 982ms로 튐. 순서와 무관하게 가끔 튀는 것으로 보임, 원인 미확인)
+    - [x] 추가 측정 (사용자 요청, 12-01): 요청 1,000건 × 항목 1/20 × 분산/공유 → `build/perf/burst-1000`, 문서 3-4절. M20-1000-공유 p95 4.9초로 기준 1초 초과
+    - [ ] **다음 할 일 (승인 대기):** 가상 스레드 실험. 서버 옵션 `--spring.threads.virtual.enabled=true` 하나만 더해 재기동 → 1,000건 4개(`S1000-dist S1000-shared M20-1000-dist M20-1000-shared`)를 `build/perf/burst-1000-vt`로 측정 → 가상 스레드 없는 결과와 비교. 예상: 공유는 행 락 줄이 병목이라 그대로, 분산만 나아지고 병목이 커넥션 10개로 옮겨감. 끝나면 서버를 원래 옵션으로 되돌림. 결과는 `payment-performance-burst.md`에 추가
     - [ ] 본 측정 D: A~C 결과를 본 뒤 따로 시작 (약 2시간 10분)
-    - [ ] 결과 문서 `docs/evidence/`
+    - [ ] 결과 문서 `docs/evidence/` — A~C는 `docs/evidence/payment-performance-burst.md` 작성 (2026-12-01). D는 측정 후 새 문서
     - 서버는 반드시 `--spring.profiles.active=local`로 띄운다. 빼면 `.env` 때문에 toss 프로필로 뜬다 (문서 6절 "실행")
   - **완료 조건:** 정한 시나리오를 워밍업 1회 + 본 측정 3회씩 재서 기록했고, 모든 실행에서 음수 재고·데드락·예상 밖 에러가 없다.
   - **학습 포인트:** 한 주문이 잠그는 상품 행이 늘면 무엇이 늘어나나(락 보유 시간, 커넥션 점유 시간)? 병목이 커넥션 풀에서 상품 행 락으로 옮겨가는 지점이 있나?

@@ -25,6 +25,11 @@ ARGS=(
   M20-shared  "-e PRODUCTS=20 -e STOCK=200 -e ITEMS=20 -e REQUESTS=200 -e OVERLAP=shared"
   X2-same     "-e PRODUCTS=2 -e STOCK=200 -e ITEMS=2 -e REQUESTS=200 -e OVERLAP=shared"
   X2-mixed    "-e PRODUCTS=2 -e STOCK=200 -e ITEMS=2 -e REQUESTS=200 -e OVERLAP=shared -e MIX_ORDER=true"
+  # 추가 (2026-12-01, 사용자 요청): 요청 1,000건에서 항목 1개 vs 20개 비교. 기본 실행(ORDER)에는 넣지 않는다
+  S1000-dist      "-e PRODUCTS=1000 -e STOCK=1 -e ITEMS=1 -e REQUESTS=1000 -e OVERLAP=distinct"
+  S1000-shared    "-e PRODUCTS=1 -e STOCK=1000 -e ITEMS=1 -e REQUESTS=1000 -e OVERLAP=shared"
+  M20-1000-dist   "-e PRODUCTS=20000 -e STOCK=1 -e ITEMS=20 -e REQUESTS=1000 -e OVERLAP=distinct"
+  M20-1000-shared "-e PRODUCTS=20 -e STOCK=1000 -e ITEMS=20 -e REQUESTS=1000 -e OVERLAP=shared"
 )
 ORDER=(S1 S200-dist S200-shared M5-1 M20-1 M5-dist M20-dist M5-shared M20-shared X2-same X2-mixed)
 
