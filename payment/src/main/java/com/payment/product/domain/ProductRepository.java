@@ -2,6 +2,8 @@ package com.payment.product.domain;
 
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -24,19 +26,34 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     Optional<Product> findByIdForUpdate(@Param("id") Long id);
 
     /**
-     * 재고 판정에 필요한 값만 락 없이 읽는다. (결제 시작의 락 전 재고 조회)
+     * 여러 상품을 비관적 락으로 <b>id 오름차순</b>으로 잠가 조회한다. (다중 상품 결제 시작, phase-05 5-3)
      * <ul>
-     *   <li>엔티티를 만들지 않으므로, 같은 트랜잭션의 뒤이은 {@link #findByIdForUpdate}가 최신 행을 읽는다.</li>
+     *   <li>InnoDB는 PK 인덱스를 id 순서로 훑으며 행마다 락을 건다. {@code ORDER BY id}로 그 순서를 쿼리에 드러낸다.
+     *       모든 경로가 같은 순서로 잠가야 서로 다른 순서로 상품을 담은 주문끼리 데드락이 나지 않는다.</li>
+     *   <li>없는 id는 결과에서 빠진다. 개수 비교는 호출하는 쪽이 한다.</li>
+     *   <li>락 대기 시간은 {@link #findByIdForUpdate}와 같은 3초다. 반드시 @Transactional 안에서 호출해야 한다.</li>
+     * </ul>
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
+    @Query("select p from Product p where p.id in :ids order by p.id")
+    List<Product> findAllByIdInForUpdate(@Param("ids") Collection<Long> ids);
+
+    /**
+     * 재고 판정에 필요한 값만 락 없이 한 번에 읽는다. (결제 시작의 락 전 재고 조회)
+     * <ul>
+     *   <li>엔티티를 만들지 않으므로, 같은 트랜잭션의 뒤이은 {@link #findAllByIdInForUpdate}가 최신 행을 읽는다.</li>
      *   <li>REPEATABLE READ에서는 트랜잭션 첫 일반 읽기 시점의 스냅샷을 본다. 낡은 값일 수 있으므로
      *       "확실히 안 됨"을 거르는 데만 쓰고, 통과하면 락을 잡은 뒤 다시 판정한다.</li>
+     *   <li>없는 id는 결과에서 빠진다.</li>
      * </ul>
      */
     @Query("""
-            select new com.payment.product.domain.ProductStockSnapshot(p.stock, p.status, p.deletedAt)
+            select new com.payment.product.domain.ProductStockSnapshot(p.id, p.stock, p.status, p.deletedAt)
               from Product p
-             where p.id = :id
+             where p.id in :ids
             """)
-    Optional<ProductStockSnapshot> findStockSnapshot(@Param("id") Long id);
+    List<ProductStockSnapshot> findStockSnapshots(@Param("ids") Collection<Long> ids);
 
     /**
      * 조건부 Atomic Update로 재고를 차감한다. (Product.decreaseStock 규칙을 SQL로 옮긴 것)

@@ -1,10 +1,15 @@
 package com.payment.payment.service;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderItem;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
@@ -14,6 +19,7 @@ import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
+import com.payment.product.domain.ProductStockSnapshot;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
  * <p>
  * 주문과 상품 행을 {@code SELECT ... FOR UPDATE}로 잠그고 도메인 메서드로 상태를 바꾼다.
  * <p>
- * 잠그는 순서는 항상 <b>orders → product</b>다. 다른 경로(결제 취소 등)도 같은 순서를 지켜야 데드락이 나지 않는다.
+ * 잠그는 순서는 항상 <b>orders → product(id 오름차순)</b>다. 다른 경로(결제 취소 등)도 같은 순서를 지켜야 데드락이 나지 않는다.
  * 재고는 PG 호출 전({@code startPaying})에 차감하고, 결제가 실패로 확정되면 {@code fail}에서 복구한다.
  */
 @Slf4j
@@ -69,14 +75,16 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         }
 
         // 통과했어도 스냅샷은 낡았을 수 있으므로 락을 잡은 뒤 최신 값으로 다시 판정한다.
-        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        Product product = findProductForUpdate(order.getItems().getFirst().getProductId());
-        if (!product.canDecreaseStock(order.getItems().getFirst().getQuantity())) {
+        // 모든 상품 행을 id 오름차순으로 잠그고 → 전부 검사하고 → 전부 충분할 때만 전부 차감한다.
+        // 거절은 롤백이 아니라 실패 기록 후 커밋이므로, 일부를 차감한 뒤 거절하면 그 재고가 샌다. (intent.md 5절)
+        Map<Long, Product> products = findProductsForUpdate(order);
+        boolean allAvailable = order.getItems().stream()
+                .allMatch(item -> products.get(item.getProductId()).canDecreaseStock(item.getQuantity()));
+        if (!allAvailable) {
             return rejectBeforePaying(order, command, ErrorCode.STOCK_NOT_AVAILABLE);
         }
 
-        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        product.decreaseStock(order.getItems().getFirst().getQuantity());
+        order.getItems().forEach(item -> products.get(item.getProductId()).decreaseStock(item.getQuantity()));
         order.startPaying();
         paymentRepository.save(Payment.request(
                 order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice()));
@@ -129,15 +137,38 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
     }
 
     /**
-     * 락 없이 읽은 값으로 "확실히 차감할 수 없음"만 판정한다. 없는 상품은 여기서 판정하지 않고
-     * 락 조회({@link #findProductForUpdate})의 PRODUCT_NOT_FOUND로 넘긴다.
+     * 락 없이 한 번에 읽은 값으로 "확실히 차감할 수 없는 항목이 하나라도 있음"만 판정한다. (IN 조회 한 번)
+     * 없는 상품은 여기서 판정하지 않고 락 조회({@link #findProductsForUpdate})의 PRODUCT_NOT_FOUND로 넘긴다.
      * 스냅샷이 낡아 실제로는 재고가 복구됐는데 거절하는 경우는 감수한다. (문서 5-2)
      */
     private boolean isSurelyOutOfStock(Order order) {
-        // TODO 5-3 5번에서 교체: 다중 상품 처리 전까지 첫 항목만 본다
-        return productRepository.findStockSnapshot(order.getItems().getFirst().getProductId())
-                .map(snapshot -> !snapshot.canDecreaseStock(order.getItems().getFirst().getQuantity()))
-                .orElse(false);
+        Map<Long, ProductStockSnapshot> snapshots = productRepository.findStockSnapshots(productIdsOf(order)).stream()
+                .collect(Collectors.toMap(ProductStockSnapshot::id, Function.identity()));
+        return order.getItems().stream().anyMatch(item -> {
+            ProductStockSnapshot snapshot = snapshots.get(item.getProductId());
+            return snapshot != null && !snapshot.canDecreaseStock(item.getQuantity());
+        });
+    }
+
+    /**
+     * 주문의 모든 상품 행을 id 오름차순으로 한 번에 잠근다. (intent.md 5절 잠금 순서: orders → 상품 id 오름차순)
+     * 하나라도 없으면 PRODUCT_NOT_FOUND다. (상품은 소프트 삭제라 정상 흐름에서는 생기지 않는다)
+     */
+    private Map<Long, Product> findProductsForUpdate(Order order) {
+        List<Long> productIds = productIdsOf(order);
+        Map<Long, Product> products = productRepository.findAllByIdInForUpdate(productIds).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+        if (products.size() != productIds.size()) {
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_FOUND);
+        }
+        return products;
+    }
+
+    private List<Long> productIdsOf(Order order) {
+        return order.getItems().stream()
+                .map(OrderItem::getProductId)
+                .sorted()
+                .toList();
     }
 
     private Payment findPayment(Long orderId) {
