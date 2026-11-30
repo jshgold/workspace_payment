@@ -13,6 +13,7 @@ import java.util.stream.Collectors;
 
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentRepository;
@@ -105,6 +106,7 @@ class ReconciliationCaseRoundMeasurementTest extends IntegrationTestSupport {
     void cleanUp() {
         jdbcTemplate.execute("DELETE FROM payment_cancel");
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -241,7 +243,7 @@ class ReconciliationCaseRoundMeasurementTest extends IntegrationTestSupport {
 
     private void prepare(Target target) {
         for (int i = 0; i < COUNT; i++) {
-            Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+            Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
             switch (target) {
                 case PAYMENT_UNKNOWN -> {
                     fakePaymentClient.willTimeout();

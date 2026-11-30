@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentRepository;
@@ -71,6 +72,7 @@ class PaymentCancelAttemptRecordTest extends IntegrationTestSupport {
     void cleanUp() {
         jdbcTemplate.execute("DELETE FROM payment_cancel");
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -148,7 +150,7 @@ class PaymentCancelAttemptRecordTest extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product, int quantity) {
-        return orderRepository.save(Order.create(100L, product, quantity));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, quantity))));
     }
 
     private int stock(Product product) {

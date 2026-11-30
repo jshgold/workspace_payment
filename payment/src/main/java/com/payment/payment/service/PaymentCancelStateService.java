@@ -12,8 +12,6 @@ import com.payment.payment.domain.PaymentCancel;
 import com.payment.payment.domain.PaymentCancelRepository;
 import com.payment.payment.domain.PaymentRepository;
 import com.payment.payment.dto.PaymentResponse;
-import com.payment.product.domain.Product;
-import com.payment.product.domain.ProductRepository;
 
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -23,7 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
  * 결제 취소 흐름에서 DB를 건드리는 짧은 트랜잭션들. 비관적 락 구현 하나만 둔다.
  * PG 호출은 여기에 넣지 않고 트랜잭션이 없는 {@code PaymentCancelFacade}가 메서드 사이에서 수행한다. (ARCHITECTURE 5-2)
  * <p>
- * 잠그는 순서는 승인({@link PessimisticLockPaymentStateService})과 같은 <b>orders → product</b>다.
+ * 잠그는 순서는 승인({@link PessimisticLockPaymentStateService})과 같은 <b>orders → product(id 오름차순)</b>다. 상품 잠금은 {@link OrderStockService}가 맡는다.
  * 취소와 승인이 같은 상품을 동시에 건드려도 서로 반대 순서로 잠그지 않으므로 데드락이 나지 않는다.
  * <p>
  * 결과 반영 메서드는 모두 주문 락을 잡은 뒤 도메인 메서드의 상태 검사(CANCELING, REQUESTED)를 조건으로 전이한다.
@@ -34,7 +32,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentCancelStateService {
 
     private final OrderRepository orderRepository;
-    private final ProductRepository productRepository;
+    private final OrderStockService orderStockService;
     private final PaymentRepository paymentRepository;
     private final PaymentCancelRepository paymentCancelRepository;
     private final PaymentCancelReplayer replayer;
@@ -82,9 +80,7 @@ public class PaymentCancelStateService {
         order.markCanceled();
         payment.cancel();
 
-        Product product = productRepository.findByIdForUpdate(order.getProductId())
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-        product.increaseStock(order.getQuantity());
+        orderStockService.restore(order);
 
         return PaymentResponse.of(order, payment);
     }

@@ -9,7 +9,7 @@ import java.time.LocalDateTime;
  * 영속성 컨텍스트에 있는 예전 값을 돌려주므로, 락 안의 판정이 낡은 값으로 이뤄진다.
  * (docs/troubleshooting/payment-precheck-stock.md 5-1)
  */
-public record ProductStockSnapshot(int stock, ProductStatus status, LocalDateTime deletedAt) {
+public record ProductStockSnapshot(Long id, int stock, ProductStatus status, LocalDateTime deletedAt) {
 
     /** 판정 규칙은 {@link Product#canDecreaseStock}과 같다. 규칙은 이 메서드 한 곳에 둔다. */
     public boolean canDecreaseStock(int quantity) {

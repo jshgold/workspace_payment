@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.order.service.OrderExpirationService;
@@ -86,6 +87,7 @@ class ReconciliationConcurrencyTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -183,7 +185,7 @@ class ReconciliationConcurrencyTest extends IntegrationTestSupport {
     void concurrentReconcilersApplyOnce() throws InterruptedException {
         // given
         Product product = productRepository.save(Product.create("키보드", PRICE, 5));
-        Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+        Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
         fakePaymentClient.willTimeout();
         catchThrowable(() -> approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId()));
@@ -233,7 +235,7 @@ class ReconciliationConcurrencyTest extends IntegrationTestSupport {
 
     /** 시각은 JVM 기준으로 넣는다. (엔티티의 @CreationTimestamp, @UpdateTimestamp와 같은 시계) */
     private Order saveAgedPendingOrder(Product product, int minutesAgo) {
-        Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+        Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
         LocalDateTime at = LocalDateTime.now().minusMinutes(minutesAgo);
         jdbcTemplate.update("UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ?", at, at, order.getId());
         return order;

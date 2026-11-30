@@ -1,11 +1,18 @@
 package com.payment.order.domain;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
 
 import com.payment.common.util.UuidV7;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductStatus;
 
+import jakarta.persistence.CascadeType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -13,6 +20,7 @@ import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import lombok.AccessLevel;
@@ -32,6 +40,9 @@ public class Order {
 
     private static final int ORDER_NO_LENGTH = 36;
 
+    /** 한 주문에 담을 수 있는 최대 상품 수 (intent.md 2절) */
+    public static final int MAX_ITEMS = 20;
+
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
@@ -46,14 +57,11 @@ public class Order {
     @Column(name = "member_id", nullable = false)
     private Long memberId;
 
-    /** 주문 이력 보존용 참조. 상품은 소프트 삭제되므로 FK가 깨지지 않는다. */
-    @Column(name = "product_id", nullable = false)
-    private Long productId;
+    /** 주문 항목. 주문과 함께 저장되고(PERSIST) 지워지지 않는다. 바깥에는 읽기 전용으로 내보낸다. */
+    @OneToMany(mappedBy = "order", cascade = CascadeType.PERSIST)
+    private List<OrderItem> items = new ArrayList<>();
 
-    @Column(nullable = false)
-    private int quantity;
-
-    /** 서버가 계산한 결제 예정 금액. 클라이언트 값은 받지 않는다. (3-3에서 PG 승인 금액과 비교) */
+    /** 서버가 계산한 결제 예정 금액 = Σ(항목 단가 × 수량). 클라이언트 값은 받지 않는다. (PG 승인 금액과 비교) */
     @Column(name = "total_price", nullable = false)
     private long totalPrice;
 
@@ -70,44 +78,87 @@ public class Order {
     private LocalDateTime updatedAt;
 
     @Builder(access = AccessLevel.PRIVATE)
-    private Order(String orderNo, Long memberId, Long productId, int quantity, long totalPrice, OrderStatus status) {
+    private Order(String orderNo, Long memberId, OrderStatus status) {
         this.orderNo = orderNo;
         this.memberId = memberId;
-        this.productId = productId;
-        this.quantity = quantity;
-        this.totalPrice = totalPrice;
         this.status = status;
     }
 
     /**
-     * 주문을 생성한다. 재고는 차감하지 않고 "주문 가능 여부"만 사전 검증한다.
-     * 실제 차감은 결제 승인 시점(3-3)에 락 전략으로 보장한다. 여기서 읽은 재고는 곧 낡을 수 있다.
+     * 주문을 생성한다. 재고는 차감하지 않고 "주문 가능 여부"만 락 없이 확인한다. (화면 편의)
+     * 실제 차감은 결제 시작에서 비관적 락으로 보장한다. 여기서 읽은 재고는 곧 낡을 수 있다.
+     * <p>
+     * 모든 항목을 검사한 뒤, 주문할 수 없는 상품이 하나라도 있으면 그 상품을 <b>모두</b> 담아 거절한다.
+     * 첫 상품에서 끊으면 고객이 하나를 빼고 다시 주문했다가 다음 상품에서 또 거절당한다. (intent.md 5절)
+     *
+     * @throws IllegalArgumentException 항목이 없음, {@value #MAX_ITEMS}개 초과, 같은 상품 중복, 수량 0 이하
+     * @throws StockShortageException   품절·판매중지·삭제된 상품이나 재고가 모자란 상품이 있음
      */
-    public static Order create(Long memberId, Product product, int quantity) {
+    public static Order create(Long memberId, List<OrderLine> lines) {
+        validateLines(memberId, lines);
+
+        List<StockShortage> shortages = lines.stream()
+                .map(Order::shortageOf)
+                .filter(Objects::nonNull)
+                .toList();
+        if (!shortages.isEmpty()) {
+            throw new StockShortageException(shortages);
+        }
+
+        Order order = Order.builder()
+                .orderNo(UuidV7.generate().toString())
+                .memberId(memberId)
+                .status(OrderStatus.PENDING)
+                .build();
+        for (OrderLine line : lines) {
+            Product product = line.product();
+            order.items.add(OrderItem.create(order, product.getId(), line.quantity(), product.getPrice()));
+        }
+        order.totalPrice = order.items.stream()
+                .mapToLong(OrderItem::amount)
+                .reduce(0L, Math::addExact);
+        return order;
+    }
+
+    /** 읽기 전용 항목 목록. 항목 추가·삭제는 {@link #create}에서만 한다. */
+    public List<OrderItem> getItems() {
+        return Collections.unmodifiableList(items);
+    }
+
+    private static void validateLines(Long memberId, List<OrderLine> lines) {
         if (memberId == null) {
             throw new IllegalArgumentException("회원 ID는 필수입니다.");
         }
-        if (product == null) {
-            throw new IllegalArgumentException("상품은 필수입니다.");
+        if (lines == null || lines.isEmpty()) {
+            throw new IllegalArgumentException("주문 항목은 1개 이상이어야 합니다.");
         }
-        if (quantity <= 0) {
-            throw new IllegalArgumentException("주문 수량은 0보다 커야 합니다.");
+        if (lines.size() > MAX_ITEMS) {
+            throw new IllegalArgumentException("주문 항목은 최대 " + MAX_ITEMS + "개입니다. 요청: " + lines.size());
         }
+        Set<Long> productIds = new HashSet<>();
+        for (OrderLine line : lines) {
+            if (line == null || line.product() == null) {
+                throw new IllegalArgumentException("상품은 필수입니다.");
+            }
+            if (line.quantity() <= 0) {
+                throw new IllegalArgumentException("주문 수량은 0보다 커야 합니다.");
+            }
+            if (!productIds.add(line.product().getId())) {
+                throw new IllegalArgumentException("같은 상품을 한 주문에 두 번 담을 수 없습니다. 상품 ID: " + line.product().getId());
+            }
+        }
+    }
+
+    /** 주문할 수 없으면 사유를 담은 값, 주문할 수 있으면 null */
+    private static StockShortage shortageOf(OrderLine line) {
+        Product product = line.product();
         if (product.isDeleted() || product.getStatus() != ProductStatus.ON_SALE) {
-            throw new IllegalStateException("판매중인 상품이 아닙니다.");
+            return new StockShortage(product.getId(), line.quantity(), product.getStock(), StockShortageReason.NOT_ON_SALE);
         }
-        if (product.getStock() < quantity) {
-            throw new IllegalStateException(
-                    "재고가 부족합니다. 현재 재고: " + product.getStock() + ", 주문 수량: " + quantity);
+        if (product.getStock() < line.quantity()) {
+            return new StockShortage(product.getId(), line.quantity(), product.getStock(), StockShortageReason.OUT_OF_STOCK);
         }
-        return Order.builder()
-                .orderNo(UuidV7.generate().toString())
-                .memberId(memberId)
-                .productId(product.getId())
-                .quantity(quantity)
-                .totalPrice(Math.multiplyExact(product.getPrice(), (long) quantity))
-                .status(OrderStatus.PENDING)
-                .build();
+        return null;
     }
 
     /**
@@ -152,10 +203,10 @@ public class Order {
         this.status = OrderStatus.CANCELING;
     }
 
-    /** PG 취소 결과를 반영해 취소 완료로 바꾼다. CANCELING일 때만 가능하다. */
+    /** PG 취소 결과를 반영해 취소 완료로 바꾼다. CANCELING일 때만 가능하다. 전 항목도 함께 CANCELED가 된다. */
     public void markCanceled() {
         assertStatus(OrderStatus.CANCELING, "취소 완료 처리할 수 없는 주문 상태입니다.");
-        this.status = OrderStatus.CANCELED;
+        cancelAllItems();
     }
 
     /** PG 취소 응답을 놓쳐 취소 여부를 모른다. 재고는 복구하지 않고 대사를 기다린다. */
@@ -207,10 +258,10 @@ public class Order {
         this.status = OrderStatus.PAYMENT_UNKNOWN;
     }
 
-    /** 대사: PG 조회로 취소가 확인됐다. {@code CANCELING | CANCEL_UNKNOWN → CANCELED}. 재고 복구는 호출하는 쪽이 한다. */
+    /** 대사: PG 조회로 취소가 확인됐다. {@code CANCELING | CANCEL_UNKNOWN → CANCELED}. 전 항목도 함께 CANCELED가 된다. 재고 복구는 호출하는 쪽이 한다. */
     public void confirmCanceledByReconciliation() {
         assertAwaitingCancelReconciliation();
-        this.status = OrderStatus.CANCELED;
+        cancelAllItems();
     }
 
     /**
@@ -235,6 +286,15 @@ public class Order {
     public void reopenCancelReview() {
         assertStatus(OrderStatus.CANCEL_REVIEW, "취소 확인 필요 상태가 아닌 주문은 되돌릴 수 없습니다.");
         this.status = OrderStatus.CANCEL_UNKNOWN;
+    }
+
+    /**
+     * 주문 {@code → CANCELED}와 전 항목 {@code NOT_CANCELED → CANCELED}를 함께 바꾼다.
+     * 부분 취소가 없는 동안 "주문이 CANCELED면 모든 항목이 CANCELED"가 이것으로 성립한다. (intent.md 5절)
+     */
+    private void cancelAllItems() {
+        this.status = OrderStatus.CANCELED;
+        items.forEach(OrderItem::cancel);
     }
 
     private void assertAwaitingPaymentReconciliation() {

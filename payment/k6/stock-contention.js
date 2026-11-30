@@ -72,7 +72,7 @@ export function setup() {
     for (let i = 0; i < ORDERS; i++) {
         const productId = productIds[i % PRODUCTS];
         const res = http.post(`${BASE_URL}/api/orders`,
-            JSON.stringify({ memberId: 100 + i, productId: productId, quantity: 1 }),
+            JSON.stringify({ memberId: 100 + i, items: [{ productId: productId, quantity: 1 }] }),
             { headers: JSON_HEADERS });
         if (res.status !== 201 && res.status !== 200) {
             fail(`주문 생성 실패(${i}): ${res.status} ${res.body}`);

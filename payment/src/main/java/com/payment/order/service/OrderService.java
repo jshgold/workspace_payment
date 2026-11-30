@@ -2,10 +2,14 @@ package com.payment.order.service;
 
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.dto.CreateOrderRequest;
 import com.payment.order.dto.OrderResponse;
@@ -26,12 +30,34 @@ public class OrderService {
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
 
+    /**
+     * 주문을 만든다. 상품은 {@code findAllById} 한 번으로 읽는다. (반복문 안 쿼리 금지)
+     * <ul>
+     *   <li>DB에 없는 상품 id가 있으면 404 {@code PRODUCT_NOT_FOUND}. 클라이언트가 잘못 보낸 요청이다.</li>
+     *   <li>품절·판매중지·소프트 삭제·재고 부족은 404가 아니라 도메인이 모아서 409 + 품절 목록으로 거절한다.</li>
+     * </ul>
+     */
     @Transactional
     public OrderResponse create(CreateOrderRequest request) {
-        Product product = productRepository.findById(request.productId())
-                .filter(found -> !found.isDeleted())
-                .orElseThrow(() -> new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
-        Order order = Order.create(request.memberId(), product, request.quantity());
+        List<Long> productIds = request.items().stream()
+                .map(CreateOrderRequest.Item::productId)
+                .toList();
+        Map<Long, Product> products = productRepository.findAllById(productIds).stream()
+                .collect(Collectors.toMap(Product::getId, Function.identity()));
+
+        List<Long> missing = productIds.stream()
+                .filter(id -> !products.containsKey(id))
+                .distinct()
+                .toList();
+        if (!missing.isEmpty()) {
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_FOUND,
+                    ErrorCode.PRODUCT_NOT_FOUND.getMessage() + " 상품 ID: " + missing);
+        }
+
+        List<OrderLine> lines = request.items().stream()
+                .map(item -> new OrderLine(products.get(item.productId()), item.quantity()))
+                .toList();
+        Order order = Order.create(request.memberId(), lines);
         return OrderResponse.from(orderRepository.save(order));
     }
 

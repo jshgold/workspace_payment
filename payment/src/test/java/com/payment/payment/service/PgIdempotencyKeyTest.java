@@ -8,6 +8,7 @@ import java.util.List;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentCancel;
@@ -28,6 +29,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * PG 호출 멱등성(phase-04 4-5)을 실제 MySQL과 가짜 PG로 검증한다.
@@ -48,6 +50,10 @@ class PgIdempotencyKeyTest extends IntegrationTestSupport {
 
     @Autowired
     private OrderRepository orderRepository;
+
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private PaymentRepository paymentRepository;
@@ -78,6 +84,7 @@ class PgIdempotencyKeyTest extends IntegrationTestSupport {
     void cleanUp() {
         paymentCancelRepository.deleteAllInBatch();
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -214,7 +221,7 @@ class PgIdempotencyKeyTest extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product) {
-        return orderRepository.save(Order.create(100L, product, 2));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, 2))));
     }
 
     private int stock(Product product) {

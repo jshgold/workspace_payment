@@ -20,6 +20,7 @@ import java.util.concurrent.Executors;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentCancel;
@@ -47,6 +48,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 
 /**
@@ -72,6 +74,10 @@ class PaymentCancelTest extends IntegrationTestSupport {
 
     @Autowired
     private OrderRepository orderRepository;
+
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private PaymentRepository paymentRepository;
@@ -102,6 +108,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
     void cleanUp() {
         paymentCancelRepository.deleteAllInBatch();
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
         fakePaymentClient.reset();
@@ -649,7 +656,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
     }
 
     private Order saveOrder(Product product, int quantity) {
-        return orderRepository.save(Order.create(100L, product, quantity));
+        return orderRepository.save(Order.create(100L, List.of(new OrderLine(product, quantity))));
     }
 
     private int stock(Product product) {

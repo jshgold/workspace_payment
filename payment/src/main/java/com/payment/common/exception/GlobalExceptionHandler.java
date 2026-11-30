@@ -2,6 +2,8 @@ package com.payment.common.exception;
 
 import java.util.List;
 
+import com.payment.order.domain.StockShortageException;
+
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.ResponseEntity;
@@ -26,6 +28,21 @@ public class GlobalExceptionHandler {
         log.warn("BusinessException: code={}, message={}", errorCode.getCode(), e.getMessage());
         return ResponseEntity.status(errorCode.getStatus())
                 .body(ErrorResponse.of(errorCode, e.getMessage()));
+    }
+
+    /**
+     * 주문 생성 거절: 주문할 수 없는 상품을 모두 담아 409로 응답한다. 고객이 빼고 다시 주문한다.
+     * {@link BusinessException}보다 구체적인 타입이라 이 핸들러가 먼저 고른다.
+     */
+    @ExceptionHandler(StockShortageException.class)
+    public ResponseEntity<ErrorResponse> handleStockShortage(StockShortageException e) {
+        List<ErrorResponse.StockShortageView> shortages = e.getShortages().stream()
+                .map(s -> new ErrorResponse.StockShortageView(
+                        s.productId(), s.requestedQuantity(), s.availableStock(), s.reason().name()))
+                .toList();
+        log.warn("Order rejected by stock shortage: {}", shortages);
+        return ResponseEntity.status(e.getErrorCode().getStatus())
+                .body(ErrorResponse.ofStockShortages(e.getErrorCode(), shortages));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

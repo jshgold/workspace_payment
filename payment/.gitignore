@@ -45,8 +45,8 @@ application-secret.yml
 *credentials*
 NEXT*
 payment-stock-before-pg-result.md
-payment-pg-id*
-payment-reconciliation-discussion.md
+*-discussion.md
+order-item-expand-contract.md
 __*
 
 

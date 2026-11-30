@@ -2,6 +2,7 @@ package com.payment.order.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.util.List;
 import java.util.UUID;
 
 import com.payment.product.domain.Product;
@@ -22,7 +23,7 @@ class OrderNoTest {
     @DisplayName("주문을 만들면 UUIDv7 형식의 주문번호가 부여된다")
     void createAssignsOrderNo() {
         // when
-        Order order = Order.create(1L, product(), 1);
+        Order order = Order.create(1L, List.of(new OrderLine(product(), 1)));
 
         // then
         assertThat(order.getOrderNo()).hasSize(36);
@@ -36,8 +37,8 @@ class OrderNoTest {
         Product product = product();
 
         // when
-        Order first = Order.create(1L, product, 1);
-        Order second = Order.create(1L, product, 1);
+        Order first = Order.create(1L, List.of(new OrderLine(product, 1)));
+        Order second = Order.create(1L, List.of(new OrderLine(product, 1)));
 
         // then
         assertThat(first.getOrderNo()).isNotEqualTo(second.getOrderNo());

@@ -7,6 +7,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -16,6 +17,7 @@ import javax.sql.DataSource;
 
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.payment.domain.PaymentRepository;
 import com.payment.product.domain.Product;
@@ -64,6 +66,7 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
         productRepository.deleteAllInBatch();
     }
@@ -73,7 +76,7 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
     void soldOutRequestDoesNotWaitForProductLock() throws Exception {
         // given: 주문을 만든 뒤 재고가 0이 됐고, 다른 트랜잭션이 상품 행 락을 쥐고 있다
         Product product = productRepository.save(Product.create("키보드", PRICE, 1));
-        Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+        Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
         jdbcTemplate.update("UPDATE product SET stock = 0, status = 'SOLD_OUT' WHERE id = ?", product.getId());
 
         StartPayingResult result;
@@ -105,7 +108,7 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
     void recheckUnderLockUsesLatestStock() throws Exception {
         // given: 재고 1. 다른 트랜잭션이 마지막 재고를 차감했지만 아직 커밋하지 않았다
         Product product = productRepository.save(Product.create("키보드", PRICE, 1));
-        Order order = orderRepository.save(Order.create(100L, product, QUANTITY));
+        Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
 
         ExecutorService executor = Executors.newSingleThreadExecutor();
         CompletableFuture<StartPayingResult> future;

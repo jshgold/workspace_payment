@@ -36,16 +36,28 @@
   - **완료 조건:** 분류 표의 "필요함" 항목이 모두 테스트로 채워지거나 사용자가 제외를 확인했고, 결제·주문 패키지와 남은 phase-02 락 전략 테스트가 통과한다.
   - **학습 포인트:** 리팩터링 전에 테스트를 먼저 채우는 이유는 무엇인가? 리뷰 지적이 시간이 지나 낡는 것(결정 변경, 코드 제거)은 어떻게 걸러내나?
 
-- [ ] **5-3. 다중 상품 주문·결제**
-  - **시작 전에 정할 것**
-    - 범위 변경: `intent.md` 2절("주문 하나에는 상품 하나만")과 6절("여러 상품을 한 주문에 담기")을 바꾼다. 결정 기록에 남긴다.
-    - 주문 모델: 주문 항목(`order_item`, Order 1:N) 신설, 기존 `orders.product_id`·`quantity` 이관 방법
-    - 부분 취소: 6절에서 제외한 그대로 둘지(주문 전체 취소만), 이번에 열지
-    - 일부 상품만 재고 부족일 때: 주문 전체를 `FAILED`로 닫을지 (현재 "결제 시작 거절" 간선과 같은 처리)
+- [x] **5-3. 다중 상품 주문·결제**
+  - **시작 전에 정할 것** → **모두 정함 (2026-11-30).** 내용은 `intent.md` 2·4·5·6·7절, 논의 과정은 `docs/multi-item-order-discussion.md`
+    - [x] 범위 변경: 여러 상품 허용 (최대 20개, 같은 상품 중복 불가). `intent.md` 2·6절 갱신 완료
+    - [x] 주문 모델: `order_item(id, order_id, product_id, quantity, unit_price, cancel_status)` 신설. Flyway로 기존 데이터 이관 후 `orders.product_id`·`quantity` 삭제
+    - [x] 부분 취소: 5-3에서는 구현하지 않음(이후 반드시 구현). 대신 항목 `cancel_status`(`NOT_CANCELED`/`CANCELED`)는 지금 만든다
+    - [x] 일부 상품만 재고 부족: 결제 시작에서는 주문 전체 `FAILED`. **주문 생성에서는 거절 + 주문할 수 없는 상품 전체 목록 응답**(사용자 추가)
   - 재고 차감은 비관적 락 + **상품 id 오름차순으로 잠금**(`docs/lock-comparison.md` 5절). 복구(실패·취소·대사)도 같은 순서로 한다.
-  - 결제 금액 = 항목별 가격 × 수량의 합. 서버 계산 금액과 요청 금액·PG 승인 금액 비교는 지금 규칙 그대로 둔다.
+  - 결제 금액 = 항목별 `unit_price` × 수량의 합. 서버 계산 금액과 요청 금액·PG 승인 금액 비교는 지금 규칙 그대로 둔다.
   - 락 전 재고 조회(품절 폭주 대응)를 여러 상품에 맞게 바꾼다.
-  - **완료 조건:** 상품 2개 이상 주문의 승인·실패·취소·대사에서 재고가 항목마다 맞게 차감·복구된다. 같은 상품 조합을 서로 다른 순서로 담은 주문이 동시에 몰려도 데드락 없이 재고가 음수가 되지 않는다(동시성 테스트).
+  - **주문 생성 품절 목록 응답** (사용자 결정으로 5-3에 포함): `ErrorResponse`에 `stockShortages`(비면 응답에서 생략) 추가. 항목: `productId`, `requestedQuantity`, `availableStock`, `reason`(`OUT_OF_STOCK`/`NOT_ON_SALE`). 없는 상품 id는 404 `PRODUCT_NOT_FOUND`
+  - **데드락 재현 테스트** (학습용, 사용자 결정으로 포함): 두 트랜잭션이 상품 A→B / B→A 순서로 잠가 MySQL이 데드락을 감지하고 한쪽을 롤백(에러 1213)하는 것을 확인한다. 본 구현 코드는 쓰지 않는다
+  - **개발 순서**
+    1. [x] 문서: `intent.md` 2·3·4·5·6·7절, 이 파일
+    2. [x] Flyway `V14`: `order_item` 생성(FK, `uk_order_item_order_product`, `quantity > 0`, `unit_price > 0`, `cancel_status` CHECK) → 이관(단가 = `total_price / quantity`, 주문이 `CANCELED`면 항목 `CANCELED`, 아니면 `NOT_CANCELED`) → `orders.product_id`·`quantity`와 FK·인덱스·CHECK 삭제
+    3. [x] 도메인: `OrderItem`, `OrderItemCancelStatus`. `Order.create`는 모든 항목을 검사해 부족한 상품을 모은 뒤 한 번에 거절. 주문 `→ CANCELED` 전이(`markCanceled`, `confirmCanceledByReconciliation`)가 전 항목 `cancel_status`도 바꿈
+    4. [x] 주문 생성 API: `CreateOrderRequest.items`(`@NotEmpty`, `@Size(max = 20)`, 항목 `@Valid`), 상품은 `findAllById` 한 번(반복문 안 쿼리 금지), `OrderResponse`에 항목 목록, 예외 핸들러에 품절 목록 매핑
+    5. [x] 결제 시작 재고 차감: 락 전 조회는 `IN` 스냅샷 한 번, 락은 `WHERE id IN (...) ORDER BY id FOR UPDATE`, 전부 검사 후 전부 차감
+    6. [x] 재고 복구 4곳(승인 실패 `PessimisticLockPaymentStateService.fail`, 취소 완료 `PaymentCancelStateService`, 승인 대사·취소 대사 `PaymentReconciliationStateService`)이 같은 "id 오름차순 잠금 후 복구" 메서드를 씀
+    7. [x] 기존 테스트: 단일 상품 주문을 만드는 테스트(약 9개 파일)를 새 요청 형식으로 바꿈. 동작은 같아야 함(회귀 확인)
+    8. [x] 새 테스트: 2개 이상 상품의 승인·실패·취소·승인 대사·취소 대사 재고 / A 충분·B 부족 → 전체 `FAILED`, A 재고 그대로 / 생성 시 품절 상품 2개가 목록에 함께 담김 / 취소 완료 후 전 항목 `CANCELED` / [A,B]·[B,A] 동시 주문에 데드락 없음·재고 음수 없음 / 데드락 재현
+    9. [x] 검증: 컴파일, 결제·주문 패키지 테스트, 남은 phase-02 락 전략 테스트, `ddl-auto: validate`로 앱 기동
+  - **완료 조건:** 상품 2개 이상 주문의 승인·실패·취소·대사에서 재고가 항목마다 맞게 차감·복구된다. 같은 상품 조합을 서로 다른 순서로 담은 주문이 동시에 몰려도 데드락 없이 재고가 음수가 되지 않는다(동시성 테스트). 주문 생성 시 주문할 수 없는 상품이 모두 응답에 담긴다.
   - **학습 포인트:** 여러 행을 잠글 때 데드락은 왜 생기고, 잠금 순서를 고정하면 왜 사라지나? 순서를 고정하지 않으면 MySQL은 어떻게 반응하나(데드락 감지 후 한쪽 롤백)?
 
 - [ ] **5-4. 가상계좌 결제**
