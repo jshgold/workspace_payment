@@ -1,8 +1,9 @@
 # 처리량 측정: 2회차부터 느려지는 현상
 
-작성: 2026-12-01. 상태: **원인 확인 중** (테스트 1~10 완료, 다음 측정은 사용자 결정 대기)
-측정 결과 원본: `docs/evidence/payment-performance-throughput-recheck.md`(테스트 1), `docs/evidence/payment-performance-throughput-recheck2.md`(테스트 2), `docs/evidence/payment-performance-throughput-recheck3.md`(테스트 3), `docs/evidence/payment-performance-throughput-recheck4.md`(테스트 4), `docs/evidence/payment-performance-throughput-recheck5.md`(테스트 5), `docs/evidence/payment-performance-throughput-recheck6.md`(테스트 6), `docs/evidence/payment-performance-throughput-recheck7.md`(테스트 7), `docs/evidence/payment-performance-throughput-recheck8.md`(테스트 8), `docs/evidence/payment-performance-throughput-recheck9.md`(테스트 9), `docs/evidence/payment-performance-throughput-recheck10.md`(테스트 10)
+작성: 2026-12-01. 상태: **조사 종료** (2026-12-02 사용자 결정. 테스트 1~12로 Docker Desktop VM 디스크 경로까지 좁힘, 그 안쪽은 조사하지 않음)
+측정 결과 원본: `docs/evidence/payment-performance-throughput-recheck.md`(테스트 1), `docs/evidence/payment-performance-throughput-recheck2.md`(테스트 2), `docs/evidence/payment-performance-throughput-recheck3.md`(테스트 3), `docs/evidence/payment-performance-throughput-recheck4.md`(테스트 4), `docs/evidence/payment-performance-throughput-recheck5.md`(테스트 5), `docs/evidence/payment-performance-throughput-recheck6.md`(테스트 6), `docs/evidence/payment-performance-throughput-recheck7.md`(테스트 7), `docs/evidence/payment-performance-throughput-recheck8.md`(테스트 8), `docs/evidence/payment-performance-throughput-recheck9.md`(테스트 9), `docs/evidence/payment-performance-throughput-recheck10.md`(테스트 10), `docs/evidence/payment-performance-throughput-recheck11.md`(테스트 11), `docs/evidence/payment-performance-throughput-recheck12.md`(테스트 12)
 D 측정 방식 설명(사용자용): `docs/performance-throughput-d-explained.md`
+결론과 배경 정리(맥 Docker 디스크 경로, 다른 미들웨어): `docs/docker-mac-disk-io.md`
 
 ## 1. 계기
 
@@ -28,7 +29,7 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 | 후보 | 근거 | 지금 판단 |
 |---|---|---|
 | 열 스로틀링 (노트북 과열) | 한 노트북에서 2시간 연속 부하 | **아님** (테스트 2) |
-| DB 데이터 증가 | 회차마다 결제가 약 10만 건씩 쌓임 | **아님** (테스트 1: 142만 건이 쌓인 상태에서도 1회차는 빨랐다) |
+| DB 데이터 증가 | 회차마다 결제가 약 10만 건씩 쌓임 | **아님** (테스트 1: 142만 건이 쌓인 상태에서도 1회차는 빨랐다. 테스트 12: 빈 DB에서도 2회차가 느려졌다) |
 | MySQL 쓰기 밀림 (더티 페이지·redo) | 주문 생성(INSERT)이 느려짐 | **약함** (회차 경계의 InnoDB 상태가 깨끗했다) |
 | **서버 프로세스(JVM) 상태** | 서버를 재기동하면 다시 빨라짐 | **유력** (테스트 2) |
 | └ 가짜 PG가 승인마다 쌓는 기록 | `FakePaymentClient`가 승인마다 멱등키를 `CopyOnWriteArrayList`(추가할 때마다 배열 전체 복사)에, 응답을 `approveReplies` 맵에 쌓는다. 회차마다 JVM Old 영역이 25% → 92%로 찼다 | **아님** (테스트 3: 끄고도 2회차가 느렸다) |
@@ -41,6 +42,8 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 | MySQL 내부 쓰기 상태 (redo 체크포인트, 더티 페이지, 버퍼 풀 128MB) | 재기동해도 결국 MySQL COMMIT이 느려진다 (테스트 7) | **아님** (테스트 8: 느려진 분의 값이 빨랐던 1회차 같은 부하 때와 같다. `log_waits` 0) |
 | **fsync 한 번이 느려짐** (가상 머신 디스크 등) | 2회차에 1초당 fsync가 1,571 → 750~890에서 멈추고 COMMIT이 줄을 선다 (테스트 8) | **확인** (테스트 9: 같은 부하에서 fsync 한 번이 redo 224 → 487µs, binlog 299 → 738µs, 데이터 파일 266 → 2,174µs, doublewrite 336 → 3,435µs. 횟수는 그대로) |
 | └ 디스크가 2회차에 느려지는 이유 | 2회차 시작 1~2분 뒤, 부하가 낮을 때부터 느려진다 (테스트 9). JVM만 재기동하면 늦게 느려진다 (테스트 7) | **1회차 쓰기 여파** (테스트 10: 15분 쉬자 2회차 fsync·COMMIT이 1회차와 같아짐. MySQL 쓰기는 쉬기 시작 1분 안에 멈췄으므로 남은 여파는 MySQL 밖일 가능성이 높음. VM 디스크인지 맥 저장 장치인지는 아직 가르지 않음) |
+| └ 느려진 층 | MySQL 밖에 여파가 남는다 (테스트 10) | **VM 블록 장치 아래** (테스트 11: 같은 부하에서 VM vda 쓰기 한 번 3.7배, flush 한 번 5배. 부하가 멈추면 맥 쓰기도 바로 멈춤. Docker 가상화인지 SSD 내부인지는 못 가름) |
+| └ Docker 경로인가 맥 SSD인가 | VM 블록 장치 아래가 느려진다 (테스트 11) | **Docker 경로에서만 재현** (테스트 12: 같은 날·같은 빈 DB에서 Docker MySQL r22는 한계 300, 맥 MySQL r24는 500 이상. 같은 부하에서 2회차/1회차 데이터 fsync가 Docker 7.1배, 맥 1.0배. 단 맥 MySQL fsync는 `F_FULLFSYNC`를 쓰지 않아 SSD 캐시까지만 쓰므로, Docker가 SSD 끝까지 flush해서 생기는 차이인지는 못 가름) |
 | MySQL 뒷정리 (purge 등, 사용자 질문) | 한가해지면 MySQL이 밀린 정리를 한다 | **아님** (테스트 4: r7 시작 때 History list length 141. 테스트 2: MySQL을 그대로 두고 서버만 바꾸자 바로 빨라짐) |
 
 **가짜 PG를 의심하는 이유:** 가짜 PG는 토스 대신 300ms만 기다렸다가 승인하라고 만든 것이다. 실제 토스는 우리 서버 밖에 있으므로 토스가 쌓는 기록은 우리 JVM에 부담을 주지 않는다. 그런데 가짜 PG는 우리 서버 안에서 돌기 때문에, 쌓는 기록이 **운영에는 없는 비용으로 측정에 섞인다.** 그래서 원인이 아니더라도 측정 중에는 없어야 한다.
@@ -68,6 +71,8 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 | 8 | 5에 회차 도중 MySQL 쓰기 상태 10초 기록만 더함 | 서버 하나 → r13 → r14 (20:26~20:41) | r13 한계 500 이상 / **r14 한계 300**. 느려진 분(20:37)의 체크포인트 밀림 15.5MB·더티 1,231은 r13 같은 부하와 같음. 1초당 fsync가 r13 최대 1,571 → r14 750~890에서 멈춤 | 쓰기 상태는 원인이 아니다. 2회차에는 fsync 한 번이 느려진 것으로 보인다 |
 | 9 | 8에 파일 종류별 fsync·쓰기 누적 횟수·시간 10초 기록만 더함 (`file_summary_by_event_name`) | 서버 하나 → r15 → r16 (22:00~22:15) | r15 한계 500 이상 / **r16 한계 300**. 같은 부하(r15 22:04, r16 22:11)에서 fsync 한 번이 redo 2.2배, binlog 2.5배, 데이터 파일 8배, doublewrite 10배. 횟수는 그대로. r16 100건/초(22:10)부터 이미 느림 | COMMIT이 느려지는 직접 원인은 디스크 fsync가 느려진 것이다. 디스크가 왜 2회차에 느려지는지는 아직 모른다 |
 | 10 | 9에 r17과 r18 사이 15분 쉼만 더함 (샘플러는 쉬는 동안에도 기록) | 서버 하나 → r17 → 쉼 15분 → r18 (22:50~23:20) | r17·**r18 모두 500건/초까지 p95 약 313~326ms.** 같은 부하(r17 22:55, r18 23:17)에서 MySQL COMMIT 0.80 → 0.79ms, 데이터 fsync 291 → 291µs, doublewrite 388 → 381µs. 쉬는 동안 더티 페이지는 1분 안에 0, 그 뒤 MySQL fsync 0 | 2회차 느려짐은 바로 앞 회차의 쓰기 여파이고 시간이 지나면 풀린다. MySQL 뒷정리는 1분 안에 끝나므로, 몇 분짜리 회복이 있다면 MySQL 밖이다. 1분만 쉬어도 되는지는 모른다 |
+| 11 | 9에 MySQL 밖 디스크 기록만 더함 (VM `/proc/diskstats`의 vda, 맥 `iostat -Id disk0`) + r20 뒤 10분 기록 | 서버 하나 → r19 → r20 → 부하 없이 10분 (00:28~00:53, 12-02) | r19 한계 500 이상 / **r20 한계 200**. 00:40에 VM 쓰기 0.07 → 0.26ms, flush 0.056 → 0.25ms, MySQL COMMIT 1.28 → 5.33ms가 같은 분에 뜀. 같은 부하(r19 00:33, r20 00:41)에서 VM 쓰기 3.7배·flush 5배, redo·binlog fsync 3.3~3.6배, 데이터·doublewrite 9~11배. r20은 더 적게 쓰면서(25.7 vs 38.4MB/초) 느렸다. 부하가 멈추자 맥 쓰기 0.6~4.2MB/초 | VM 블록 장치 아래가 느려진다. ext4만의 문제가 아니다. 맥에 밀린 쓰기는 보이지 않으므로, 몇 분짜리 회복은 OS가 못 보는 곳(SSD 내부 등)일 가능성(추정) |
+| 12 | DB 위치만 바꿈 (Docker MySQL 3306 → Docker 밖 맥 Homebrew MySQL 3307). 양쪽 모두 빈 DB `payment_v12`, 같은 날 대조군 | 3306: r21 → r22 → 서버 끔 → 쉼 15분 → 3307: r23 → r24 → 부하 없이 10분 (01:42~02:37, 12-02) | r21 500 이상 / **r22 한계 300** / r23 500 이상 / **r24 500 이상**. 같은 부하에서 2회차/1회차: Docker COMMIT 4.1배·데이터 fsync 7.1배·VM flush 약 4배, 맥 COMMIT 0.9배·fsync 1.0배. Docker 경로는 같은 부하에서 맥 SSD에 약 2.5배를 씀(115 vs 46MB/초). r24 400건/초에 20초짜리 COMMIT 튐 1회(바로 회복) | 같은 SSD에서 Docker 경로만 2회차에 느려진다. 데이터 크기는 원인이 아니다. 다만 두 경로의 fsync가 같은 일(SSD 끝까지 flush)을 하는지 확인하지 않아, Docker 층 자체인지 끝까지 flush하는 비용인지는 못 가름 |
 
 ### 테스트 3 준비 (완료)
 
@@ -85,8 +90,9 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 - ~~테스트 8: 회차 도중 MySQL 쓰기 상태~~ (완료, 원인 아님. 대신 fsync 처리량이 줄어든 것을 봄)
 - ~~테스트 9: fsync 한 번의 시간 직접 재기~~ (완료, 2회차에 실제로 늘어남. 데이터 파일 쪽이 8~10배로 가장 큼)
 - ~~테스트 10: 회차 사이 쉬는 시간~~ (완료, 15분 쉬면 2회차도 500건/초까지 빠름. 1회차 쓰기 여파)
-- **다음 측정 후보 (사용자 결정 대기):**
-  - VM 안에서 디스크 지연을 MySQL 밖에서 잰다(`iostat` 등). 느려진 곳이 VM 디스크인지 확인한다.
+- ~~테스트 11: VM 디스크 지연을 MySQL 밖에서 재기~~ (완료, VM 블록 장치 아래가 느려짐)
+- ~~테스트 12: Docker 경로 vs 맥 SSD~~ (완료, Docker 경로에서만 재현. `F_FULLFSYNC` 차이는 못 가름)
+- **결정 (사용자, 2026-12-02):** 원인 조사는 여기서 닫는다. 처리량 측정은 3307(맥 MySQL)에서 하고, D 4개 시나리오를 3307로 다시 잰다. 평소 개발은 3306(Docker) 그대로
   - 아직 설명되지 않는 것: JVM만 재기동한 회차(테스트 7 r12)가 400건/초까지 버틴 이유. 재기동 표본은 r3·r12 두 번뿐이다.
 - 테스트 결과에 따라 원인을 확정한다.
 - 원인이 정리되면 D 4개 시나리오를 다시 잴지 정한다. 새 서버 기준으로 T1-분산은 500건/초까지 통과했으므로, 다시 잰다면 600·800 단계를 더해야 한계가 나온다(계획 문서 7절).

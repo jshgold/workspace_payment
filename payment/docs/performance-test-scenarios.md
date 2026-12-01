@@ -148,12 +148,16 @@
 # 서버 (가짜 PG 300ms, SQL 로그 끔, 스케줄러 끔, DB payment_perf). 로그를 파일로 남긴다
 # --spring.profiles.active=local 필수: 빼면 .env의 프로필(toss)로 떠서 실제 토스를 부른다. (2026-11-30 동작 확인 때 한 번 그렇게 떴다)
 # 기동 후 GET /api/fake-pg/stats 가 200인지 확인하고 k6를 돌린다
-# DB 위치: 기본은 맥북 MySQL(localhost). 원격 서버 DB로 재려면 PERF_DB_HOST=<서버IP>를 앞에 붙인다.
+# DB 위치: 처리량 측정은 Docker 밖 맥 MySQL(Homebrew, 포트 3307, DB payment_perf, 계정 payment)에서 한다 (사용자 결정, 2026-12-02).
+#   이유: Docker MySQL(3306)은 쉬지 않고 이어 돈 2회차에 디스크 fsync가 느려져 한계가 낮게 나온다. docs/docker-mac-disk-io.md
+#   2026-12-01 이전 측정(A~C, D 첫 측정, 재확인 1~11)은 3306에서 쟀다. 3306 결과와 3307 결과를 서로 비교하지 않는다.
+#   평소 개발과 자동 테스트는 그대로 3306(Docker)을 쓴다.
+#   원격 서버 DB로 재려면 PERF_DB_HOST=<서버IP>를 앞에 붙인다.
 #   .env의 DB_HOST(평소 개발용)와 이름을 나눈 이유: DB_HOST를 쓰면 .env 값 때문에 측정 DB 위치가 말없이 바뀐다. DB 위치는 측정 변수라서 명시할 때만 바꾼다.
 #   ${PERF_DB_HOST:localhost}는 셸이 아니라 Spring이 치환한다 (작은따옴표 안이라 셸은 건드리지 않음)
 # --app.pg.fake.record-calls=false: 가짜 PG가 호출마다 멱등키·응답을 JVM에 쌓지 않게 한다. 실제 토스는 서버 밖이라 이 비용이 없다.
 #   (2026-12-01 추가, docs/troubleshooting/throughput-second-run-slowdown.md 테스트 3. 이전 측정은 이 옵션 없이 쟀다)
-./gradlew bootRun --console=plain --args='--spring.profiles.active=local --spring.datasource.url=jdbc:mysql://${PERF_DB_HOST:localhost}:3306/payment_perf?characterEncoding=UTF-8&serverTimezone=Asia/Seoul --app.pg.fake.delay=300ms --app.pg.fake.record-calls=false --app.scheduling.enabled=false --logging.level.org.hibernate.SQL=info --logging.level.org.hibernate.orm.jdbc.bind=info' > build/perf/server.log 2>&1
+./gradlew bootRun --console=plain --args='--spring.profiles.active=local --spring.datasource.url=jdbc:mysql://${PERF_DB_HOST:localhost}:3307/payment_perf?characterEncoding=UTF-8&serverTimezone=Asia/Seoul --app.pg.fake.delay=300ms --app.pg.fake.record-calls=false --app.scheduling.enabled=false --logging.level.org.hibernate.SQL=info --logging.level.org.hibernate.orm.jdbc.bind=info' > build/perf/server.log 2>&1
 
 zsh k6/perf/run-burst.sh build/perf/burst                      # A~C 전체
 SMOKE=true zsh k6/perf/run-throughput.sh build/perf/smoke T1-dist   # D 동작 확인
@@ -166,7 +170,7 @@ python3 -I k6/perf/summarize.py build/perf/burst build/perf/server.log
 - [x] 승인 p95 기준값: **1초** (사용자 결정, 2026-11-30)
 - [x] 지속 부하 단계: **50/100/200/300/400/500건/초, 단계당 1분** (사용자 결정, 2026-11-30). 500에서도 한계가 안 나오면 600·800을 더한다
 - [x] 반복: **모든 시나리오 워밍업 1회 + 본 측정 3회** (사용자 결정, 2026-11-30). D는 1회 약 8분 × 4회 × 4시나리오 ≈ 2시간 10분
-- [ ] 측정용 빈 DB `payment_perf` 생성 (사용자)
+- [x] 측정용 빈 DB `payment_perf` 생성 (사용자)
 
 ## 8. 하지 않는 것
 
