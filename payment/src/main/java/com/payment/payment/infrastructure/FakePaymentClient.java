@@ -26,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.convert.DurationStyle;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 /**
@@ -49,7 +50,13 @@ import org.springframework.stereotype.Component;
  * <p>
  * 서버로 띄워 부하 테스트(k6)를 할 때는 코드로 지연을 걸 수 없으므로 {@code app.pg.fake.delay}(기본 0)로 초기 지연을 정한다.
  * {@link #reset()}은 이 초기 지연으로 되돌린다.
+ * <p>
+ * {@code app.pg.fake.record-calls=false}(기본 {@code true})면 호출마다 쌓이는 기록(멱등키 목록, 응답 재현 맵,
+ * 취소된 거래 목록)을 남기지 않는다. 부하 측정에서 가짜 PG가 우리 JVM에 쌓는 비용을 빼기 위한 옵션이다.
+ * 호출·처리 횟수 카운터는 숫자 하나라 쌓이지 않으므로 그대로 센다. 끄면 같은 키 재요청의 응답 재현도 하지 않는다.
+ * (`docs/troubleshooting/throughput-second-run-slowdown.md` 테스트 3)
  */
+@Slf4j
 @Component
 @ConditionalOnProperty(name = "app.pg.provider", havingValue = "fake", matchIfMissing = true)
 public class FakePaymentClient implements PaymentClient {
@@ -61,6 +68,7 @@ public class FakePaymentClient implements PaymentClient {
     private enum LookupScenario { NOT_SET, FOUND, NOT_FOUND, TIMEOUT, REJECTED }
 
     private final Duration initialDelay;
+    private final boolean recordCalls;
 
     private volatile Scenario scenario = Scenario.APPROVE;
     private volatile String declineReason = "한도 초과";
@@ -86,7 +94,7 @@ public class FakePaymentClient implements PaymentClient {
 
     /** 단위 테스트용. 지연 없이 시작한다. */
     public FakePaymentClient() {
-        this(Duration.ZERO);
+        this(Duration.ZERO, true);
     }
 
     /**
@@ -95,16 +103,21 @@ public class FakePaymentClient implements PaymentClient {
      * {@code ApplicationContextRunner} 같은 최소 컨텍스트에는 그 변환기가 없어 기동이 실패하기 때문이다.
      */
     @Autowired
-    public FakePaymentClient(@Value("${app.pg.fake.delay:0ms}") String initialDelay) {
-        this(DurationStyle.detectAndParse(initialDelay));
+    public FakePaymentClient(@Value("${app.pg.fake.delay:0ms}") String initialDelay,
+                             @Value("${app.pg.fake.record-calls:true}") boolean recordCalls) {
+        this(DurationStyle.detectAndParse(initialDelay), recordCalls);
     }
 
-    private FakePaymentClient(Duration initialDelay) {
+    private FakePaymentClient(Duration initialDelay, boolean recordCalls) {
         if (initialDelay == null || initialDelay.isNegative()) {
             throw new IllegalArgumentException("가짜 PG 지연은 0 이상이어야 합니다.");
         }
         this.initialDelay = initialDelay;
         this.delay = initialDelay;
+        this.recordCalls = recordCalls;
+        if (!recordCalls) {
+            log.info("가짜 PG 호출 기록 끔 (app.pg.fake.record-calls=false): 멱등키 목록·응답 재현을 남기지 않는다");
+        }
     }
 
     public void willApprove() {
@@ -248,10 +261,12 @@ public class FakePaymentClient implements PaymentClient {
     @Override
     public PgApproveResult approve(PgApproveRequest request) {
         approveCalls.incrementAndGet();
-        approveIdempotencyKeys.add(request.idempotencyKey());
+        if (recordCalls) {
+            approveIdempotencyKeys.add(request.idempotencyKey());
+        }
         simulateLatency();
 
-        Supplier<PgApproveResult> replay = approveReplies.get(request.idempotencyKey());
+        Supplier<PgApproveResult> replay = recordCalls ? approveReplies.get(request.idempotencyKey()) : null;
         if (replay != null) {
             return replay.get();
         }
@@ -270,7 +285,7 @@ public class FakePaymentClient implements PaymentClient {
             }
             case TIMEOUT -> throw new PaymentTimeoutException();
         };
-        Supplier<PgApproveResult> first = approveReplies.putIfAbsent(request.idempotencyKey(), reply);
+        Supplier<PgApproveResult> first = recordCalls ? approveReplies.putIfAbsent(request.idempotencyKey(), reply) : null;
         if (first != null) {
             return first.get();
         }
@@ -286,10 +301,12 @@ public class FakePaymentClient implements PaymentClient {
     @Override
     public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
         cancelCalls.incrementAndGet();
-        cancelIdempotencyKeys.add(idempotencyKey);
+        if (recordCalls) {
+            cancelIdempotencyKeys.add(idempotencyKey);
+        }
         simulateLatency();
 
-        Supplier<PgCancelResult> replay = cancelReplies.get(idempotencyKey);
+        Supplier<PgCancelResult> replay = recordCalls ? cancelReplies.get(idempotencyKey) : null;
         if (replay != null) {
             return replay.get();
         }
@@ -303,12 +320,12 @@ public class FakePaymentClient implements PaymentClient {
             case TIMEOUT -> throw new PaymentTimeoutException();
             case CONNECTION_FAILED -> throw new PaymentGatewayException(TossPaymentClient.CONNECTION_FAILED);
         };
-        Supplier<PgCancelResult> first = cancelReplies.putIfAbsent(idempotencyKey, reply);
+        Supplier<PgCancelResult> first = recordCalls ? cancelReplies.putIfAbsent(idempotencyKey, reply) : null;
         if (first != null) {
             return first.get();
         }
         cancelProcessed.incrementAndGet();
-        if (cancelScenario == CancelScenario.CANCEL) {
+        if (recordCalls && cancelScenario == CancelScenario.CANCEL) {
             canceledTransactionIds.add(paymentKey);
         }
 

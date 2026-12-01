@@ -31,7 +31,8 @@ if [[ ${SMOKE:-false} == true ]]; then
   RUNS=(smoke)
   EXTRA="-e STAGES=50 -e HOLD=10 -e WARMUP=5"
 else
-  RUNS=(w 1 2 3)
+  # RUNS="r1 r2" 처럼 회차 이름을 넘기면 그 회차만 돈다 (재측정용). 기본은 워밍업 1 + 본 측정 3
+  RUNS=(${=RUNS:-w 1 2 3})
   EXTRA=""
 fi
 

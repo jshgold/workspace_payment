@@ -82,6 +82,9 @@
     - [ ] 결과 문서 `docs/evidence/` — A~C는 `docs/evidence/payment-performance-burst.md` 작성 (2026-12-01). D는 `docs/evidence/payment-performance-throughput.md` 작성 (2026-12-01). 첫 회차만 빠른 이상(열 스로틀링 추정 등)의 원인을 가리기 전이라 한계값은 확정하지 않음
     - [x] 추가 실험 (사용자 요청, 12-01 03:33~03:42): DB만 원격 서버(인터넷 너머, TCP 왕복 중앙값 16ms)로 옮겨 T1-분산 1회 → 약 25건/초에서 멈춤(첫 단계 50 미만). 본 측정이 아니라 인프라 배치 실험으로 분리해 `payment-performance-throughput.md` 부록 A에 기록. DB 직접 조회로 정합성 확인(k6 끝 확인은 진행 중 요청을 버려서 어긋남). 서버 기동 명령에 `PERF_DB_HOST` 추가(`performance-test-scenarios.md` 6절)
     - [ ] D 재측정 (사용자 결정, 12-01 새벽: 노트북을 식히고 나눠서 잰다). 먼저 식힌 상태 + 새 서버로 T1-분산 2회를 연달아 재서 첫 회차만 빠른 현상이 다시 나오는지 본다. 다시 나오면 회차 사이에 쉬는 시간을 두고 4개 시나리오를 다시 잰다. 회차마다 `pmset -g therm`, `docker stats`, InnoDB 상태를 남긴다
+      - [x] 재확인 1 (12-01 17:06~17:21, `build/perf/throughput-recheck`): 식힘 + 새 서버로 T1-분산 2회 → **재현됨.** r1은 500건/초까지 p95 약 316ms, r2는 300건/초부터 느려져 한계 200. 회차 경계에서 열 경고·InnoDB 쓰기 밀림 흔적 없음. 열 vs JVM은 아직 못 가름. `docs/evidence/payment-performance-throughput-recheck.md`
+      - [x] 재확인 2 (12-01 17:44~17:59, `build/perf/throughput-recheck2`): 달구기 h1 → 서버만 재기동 → r3 → **r3도 500건/초까지 p95 약 314ms.** 열이 아니라 서버 프로세스 쪽. D 한계값은 측정 조건(서버 2시간 무재기동) 탓으로 낮게 나옴. 후보: 가짜 PG의 `CopyOnWriteArrayList` 멱등키 목록(확인 안 함). `docs/evidence/payment-performance-throughput-recheck2.md`
+      - [ ] 다음: 가짜 PG 기록 끄기 + 같은 서버로 T1-분산 2회. 계획·진행은 `docs/troubleshooting/throughput-second-run-slowdown.md`
     - 서버는 반드시 `--spring.profiles.active=local`로 띄운다. 빼면 `.env` 때문에 toss 프로필로 뜬다 (문서 6절 "실행")
     - 측정 서버는 평소 꺼 둔다. 측정을 시작할 때 Claude가 문서 6절 명령으로 띄우고, 끝나면 끈다 (사용자 지시, 2026-12-01)
   - **완료 조건:** 정한 시나리오를 워밍업 1회 + 본 측정 3회씩 재서 기록했고, 모든 실행에서 음수 재고·데드락·예상 밖 에러가 없다.
