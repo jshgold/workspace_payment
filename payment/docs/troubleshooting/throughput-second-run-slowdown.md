@@ -1,7 +1,7 @@
 # 처리량 측정: 2회차부터 느려지는 현상
 
-작성: 2026-12-01. 상태: **원인 확인 중** (테스트 1~9 완료, 다음 측정은 사용자 결정 대기)
-측정 결과 원본: `docs/evidence/payment-performance-throughput-recheck.md`(테스트 1), `docs/evidence/payment-performance-throughput-recheck2.md`(테스트 2), `docs/evidence/payment-performance-throughput-recheck3.md`(테스트 3), `docs/evidence/payment-performance-throughput-recheck4.md`(테스트 4), `docs/evidence/payment-performance-throughput-recheck5.md`(테스트 5), `docs/evidence/payment-performance-throughput-recheck6.md`(테스트 6), `docs/evidence/payment-performance-throughput-recheck7.md`(테스트 7), `docs/evidence/payment-performance-throughput-recheck8.md`(테스트 8), `docs/evidence/payment-performance-throughput-recheck9.md`(테스트 9)
+작성: 2026-12-01. 상태: **원인 확인 중** (테스트 1~10 완료, 다음 측정은 사용자 결정 대기)
+측정 결과 원본: `docs/evidence/payment-performance-throughput-recheck.md`(테스트 1), `docs/evidence/payment-performance-throughput-recheck2.md`(테스트 2), `docs/evidence/payment-performance-throughput-recheck3.md`(테스트 3), `docs/evidence/payment-performance-throughput-recheck4.md`(테스트 4), `docs/evidence/payment-performance-throughput-recheck5.md`(테스트 5), `docs/evidence/payment-performance-throughput-recheck6.md`(테스트 6), `docs/evidence/payment-performance-throughput-recheck7.md`(테스트 7), `docs/evidence/payment-performance-throughput-recheck8.md`(테스트 8), `docs/evidence/payment-performance-throughput-recheck9.md`(테스트 9), `docs/evidence/payment-performance-throughput-recheck10.md`(테스트 10)
 D 측정 방식 설명(사용자용): `docs/performance-throughput-d-explained.md`
 
 ## 1. 계기
@@ -40,7 +40,7 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 | └ "서버 재기동으로 풀린다" 관찰 자체 | 테스트 2에서 한 번만 봤고, COMMIT 시간은 재지 않았다 | **반만 맞음** (테스트 7: 재기동 직후 회차가 400건/초까지는 빨랐지만 500에서 COMMIT이 다시 느려져 한계 400) |
 | MySQL 내부 쓰기 상태 (redo 체크포인트, 더티 페이지, 버퍼 풀 128MB) | 재기동해도 결국 MySQL COMMIT이 느려진다 (테스트 7) | **아님** (테스트 8: 느려진 분의 값이 빨랐던 1회차 같은 부하 때와 같다. `log_waits` 0) |
 | **fsync 한 번이 느려짐** (가상 머신 디스크 등) | 2회차에 1초당 fsync가 1,571 → 750~890에서 멈추고 COMMIT이 줄을 선다 (테스트 8) | **확인** (테스트 9: 같은 부하에서 fsync 한 번이 redo 224 → 487µs, binlog 299 → 738µs, 데이터 파일 266 → 2,174µs, doublewrite 336 → 3,435µs. 횟수는 그대로) |
-| └ 디스크가 2회차에 느려지는 이유 | 2회차 시작 1~2분 뒤, 부하가 낮을 때부터 느려진다 (테스트 9). JVM만 재기동하면 늦게 느려진다 (테스트 7) | **모름** (1회차 쓰기 여파인지, VM 디스크인지 맥 저장 장치인지 아직 가르지 않음) |
+| └ 디스크가 2회차에 느려지는 이유 | 2회차 시작 1~2분 뒤, 부하가 낮을 때부터 느려진다 (테스트 9). JVM만 재기동하면 늦게 느려진다 (테스트 7) | **1회차 쓰기 여파** (테스트 10: 15분 쉬자 2회차 fsync·COMMIT이 1회차와 같아짐. MySQL 쓰기는 쉬기 시작 1분 안에 멈췄으므로 남은 여파는 MySQL 밖일 가능성이 높음. VM 디스크인지 맥 저장 장치인지는 아직 가르지 않음) |
 | MySQL 뒷정리 (purge 등, 사용자 질문) | 한가해지면 MySQL이 밀린 정리를 한다 | **아님** (테스트 4: r7 시작 때 History list length 141. 테스트 2: MySQL을 그대로 두고 서버만 바꾸자 바로 빨라짐) |
 
 **가짜 PG를 의심하는 이유:** 가짜 PG는 토스 대신 300ms만 기다렸다가 승인하라고 만든 것이다. 실제 토스는 우리 서버 밖에 있으므로 토스가 쌓는 기록은 우리 JVM에 부담을 주지 않는다. 그런데 가짜 PG는 우리 서버 안에서 돌기 때문에, 쌓는 기록이 **운영에는 없는 비용으로 측정에 섞인다.** 그래서 원인이 아니더라도 측정 중에는 없어야 한다.
@@ -67,6 +67,7 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 | 7 | 테스트 2를 테스트 5 조건·기록으로 다시 | 서버 A → h2 → 서버 B로 교체 → r12 (20:04~20:19) | h2 한계 500 이상 / **r12 한계 400**. r12는 400건/초까지 MySQL COMMIT 0.6~1.1ms, 500건/초에서 3.6~4.4ms로 뜀 | 재기동은 느려지는 시점을 늦출 뿐 없애지 못한다. JVM 쪽 하나로 정리되지 않는다 |
 | 8 | 5에 회차 도중 MySQL 쓰기 상태 10초 기록만 더함 | 서버 하나 → r13 → r14 (20:26~20:41) | r13 한계 500 이상 / **r14 한계 300**. 느려진 분(20:37)의 체크포인트 밀림 15.5MB·더티 1,231은 r13 같은 부하와 같음. 1초당 fsync가 r13 최대 1,571 → r14 750~890에서 멈춤 | 쓰기 상태는 원인이 아니다. 2회차에는 fsync 한 번이 느려진 것으로 보인다 |
 | 9 | 8에 파일 종류별 fsync·쓰기 누적 횟수·시간 10초 기록만 더함 (`file_summary_by_event_name`) | 서버 하나 → r15 → r16 (22:00~22:15) | r15 한계 500 이상 / **r16 한계 300**. 같은 부하(r15 22:04, r16 22:11)에서 fsync 한 번이 redo 2.2배, binlog 2.5배, 데이터 파일 8배, doublewrite 10배. 횟수는 그대로. r16 100건/초(22:10)부터 이미 느림 | COMMIT이 느려지는 직접 원인은 디스크 fsync가 느려진 것이다. 디스크가 왜 2회차에 느려지는지는 아직 모른다 |
+| 10 | 9에 r17과 r18 사이 15분 쉼만 더함 (샘플러는 쉬는 동안에도 기록) | 서버 하나 → r17 → 쉼 15분 → r18 (22:50~23:20) | r17·**r18 모두 500건/초까지 p95 약 313~326ms.** 같은 부하(r17 22:55, r18 23:17)에서 MySQL COMMIT 0.80 → 0.79ms, 데이터 fsync 291 → 291µs, doublewrite 388 → 381µs. 쉬는 동안 더티 페이지는 1분 안에 0, 그 뒤 MySQL fsync 0 | 2회차 느려짐은 바로 앞 회차의 쓰기 여파이고 시간이 지나면 풀린다. MySQL 뒷정리는 1분 안에 끝나므로, 몇 분짜리 회복이 있다면 MySQL 밖이다. 1분만 쉬어도 되는지는 모른다 |
 
 ### 테스트 3 준비 (완료)
 
@@ -83,8 +84,8 @@ T1-분산은 상품 1,000개 × 재고 1,000이고, 주문 하나가 상품 1개
 - ~~테스트 7: 테스트 2 다시~~ (완료, 재기동은 절반만 효과)
 - ~~테스트 8: 회차 도중 MySQL 쓰기 상태~~ (완료, 원인 아님. 대신 fsync 처리량이 줄어든 것을 봄)
 - ~~테스트 9: fsync 한 번의 시간 직접 재기~~ (완료, 2회차에 실제로 늘어남. 데이터 파일 쪽이 8~10배로 가장 큼)
+- ~~테스트 10: 회차 사이 쉬는 시간~~ (완료, 15분 쉬면 2회차도 500건/초까지 빠름. 1회차 쓰기 여파)
 - **다음 측정 후보 (사용자 결정 대기):**
-  - 회차 사이에 쉬는 시간을 둔다. 1회차 쓰기 여파 때문이라면 쉬고 난 2회차는 빨라야 한다.
   - VM 안에서 디스크 지연을 MySQL 밖에서 잰다(`iostat` 등). 느려진 곳이 VM 디스크인지 확인한다.
   - 아직 설명되지 않는 것: JVM만 재기동한 회차(테스트 7 r12)가 400건/초까지 버틴 이유. 재기동 표본은 r3·r12 두 번뿐이다.
 - 테스트 결과에 따라 원인을 확정한다.
