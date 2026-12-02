@@ -16,7 +16,8 @@ typeset -A ARGS
 ARGS=(
   T1-dist   "-e PRODUCTS=1000 -e STOCK=1000 -e ITEMS=1 -e OVERLAP=distinct"
   T1-shared "-e PRODUCTS=1 -e STOCK=1000000 -e ITEMS=1 -e OVERLAP=shared"
-  T5-dist   "-e PRODUCTS=1000 -e STOCK=1000 -e ITEMS=5 -e OVERLAP=distinct"
+  # 재고 2,000: 단계를 800까지 늘리면 한 회차 반복이 약 20만 3천 건이라, 상품마다 5 × 203 ≈ 1,016개를 쓴다 (1,000이면 바닥남. 2026-12-02)
+  T5-dist   "-e PRODUCTS=1000 -e STOCK=2000 -e ITEMS=5 -e OVERLAP=distinct"
   T5-shared "-e PRODUCTS=5 -e STOCK=1000000 -e ITEMS=5 -e OVERLAP=shared"
 )
 ORDER=(T1-dist T1-shared T5-dist T5-shared)
@@ -33,13 +34,14 @@ if [[ ${SMOKE:-false} == true ]]; then
 else
   # RUNS="r1 r2" 처럼 회차 이름을 넘기면 그 회차만 돈다 (재측정용). 기본은 워밍업 1 + 본 측정 3
   RUNS=(${=RUNS:-w 1 2 3})
-  EXTRA=""
+  # STAGES="50,...,800" 처럼 넘기면 부하 단계를 바꾼다. 없으면 throughput.js 기본값(50~500)
+  EXTRA="${STAGES:+-e STAGES=$STAGES}"
 fi
 
 {
   echo "commit: $(git -C ${0:A:h} rev-parse HEAD)"
   echo "started: $(date '+%Y-%m-%d %H:%M:%S')"
-  echo "scenarios: $selected, runs: $RUNS"
+  echo "scenarios: $selected, runs: $RUNS, stages: ${STAGES:-default}"
 } >> "$OUT_DIR/meta.txt"
 
 for code in $selected; do
