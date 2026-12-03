@@ -3,6 +3,10 @@ package com.payment.payment.infrastructure;
 import java.net.ConnectException;
 import java.net.UnknownHostException;
 import java.net.http.HttpConnectTimeoutException;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeParseException;
 import java.util.Optional;
 import java.util.Set;
 
@@ -18,12 +22,14 @@ import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentLookupRejectedException;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.domain.PgCancelResult;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
+import com.payment.payment.domain.PgVirtualAccount;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,6 +42,7 @@ import lombok.extern.slf4j.Slf4j;
  * <h3>응답 분류: "돈이 나갔는지 아는가"</h3>
  * <pre>
  * 2xx + DONE + 주문번호 일치          → 승인 성공. 호출자가 PAID / APPROVED로 반영
+ * 2xx + WAITING_FOR_DEPOSIT + 계좌 정보 → 가상계좌 발급 (입금 대기). 계좌 정보가 온전하지 않으면 결과 모름 (5-4)
  * 4xx (아래 예외 제외)                 → 명확한 거절 (PaymentDeclinedException). 돈 안 나감 → FAILED + 재고 복구
  * 401, UNAUTHORIZED_KEY 등, 연결 실패  → 요청이 승인까지 가지 않음 (PaymentGatewayException). 돈 안 나감 → FAILED + 재고 복구
  * 5xx, 읽기 타임아웃, 응답 유실         → 결과 모름 (PaymentTimeoutException). 같은 PG 멱등키로 1번 재시도,
@@ -56,6 +63,12 @@ public class TossPaymentClient implements PaymentClient {
 
     private static final String CONFIRM_PATH = "/v1/payments/confirm";
     private static final String STATUS_DONE = "DONE";
+    /** 가상계좌 발급, 입금 대기. 승인 API의 정상 응답이다. (phase-05 5-4, 부록 F1) */
+    private static final String STATUS_WAITING_FOR_DEPOSIT = "WAITING_FOR_DEPOSIT";
+    /** 토스 Payment 객체의 {@code method}는 한글 문자열이다. (코어 API 레퍼런스 Payment 객체) */
+    private static final String TOSS_METHOD_CARD = "카드";
+    private static final String TOSS_METHOD_VIRTUAL_ACCOUNT = "가상계좌";
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
     private static final String CANCEL_PATH = "/v1/payments/{paymentKey}/cancel";
     private static final String STATUS_CANCELED = "CANCELED";
     private static final String LOOKUP_PATH = "/v1/payments/{paymentKey}";
@@ -219,7 +232,13 @@ public class TossPaymentClient implements PaymentClient {
                         paymentKey, status, body == null ? null : body.status());
                 throw new PaymentTimeoutException();
             }
-            return Optional.of(new PgPaymentLookup(pgStatus, body.totalAmount()));
+            PgVirtualAccount virtualAccount = toVirtualAccount(body.virtualAccount(), null);
+            if (body.virtualAccount() != null && virtualAccount == null) {
+                // 어떻게 다룰지는 대사(5-4 4단계)가 정한다. 여기서는 읽은 그대로 넘긴다.
+                log.warn("토스 결제 조회 응답의 가상계좌 정보가 온전하지 않다. paymentKey={}", paymentKey);
+            }
+            return Optional.of(new PgPaymentLookup(pgStatus, body.totalAmount(),
+                    parseMethod(body.method(), paymentKey), virtualAccount));
         }
 
         TossError error = readBody(response, TossError.class);
@@ -319,15 +338,81 @@ public class TossPaymentClient implements PaymentClient {
             log.error("토스 승인 응답 본문이 비정상이다. 승인 여부를 알 수 없다. orderNo={}, status={}", request.orderNo(), status);
             throw new PaymentTimeoutException();
         }
-        if (!STATUS_DONE.equals(body.status())) {
-            log.error("토스 승인 응답 상태가 DONE이 아니다. orderNo={}, status={}", request.orderNo(), body.status());
+        boolean done = STATUS_DONE.equals(body.status());
+        boolean waitingForDeposit = STATUS_WAITING_FOR_DEPOSIT.equals(body.status());
+        if (!done && !waitingForDeposit) {
+            log.error("토스 승인 응답 상태가 DONE·WAITING_FOR_DEPOSIT이 아니다. orderNo={}, status={}",
+                    request.orderNo(), body.status());
             throw new PaymentTimeoutException();
         }
         if (!request.orderNo().equals(body.orderId())) {
             log.error("토스 승인 응답의 주문번호가 요청과 다르다. 요청={}, 응답={}", request.orderNo(), body.orderId());
             throw new PaymentTimeoutException();
         }
-        return new PgApproveResult(body.paymentKey(), body.totalAmount());
+        PaymentMethod method = parseMethod(body.method(), request.orderNo());
+        if (done) {
+            return PgApproveResult.done(body.paymentKey(), body.totalAmount(), method);
+        }
+        // 계좌가 발급됐다는데 계좌 정보가 없으면 고객이 입금할 수 없다. 발급 여부를 모르므로 대사 조회에 맡긴다.
+        PgVirtualAccount virtualAccount = toVirtualAccount(body.virtualAccount(), body.secret());
+        if (virtualAccount == null) {
+            log.error("토스 승인 응답이 WAITING_FOR_DEPOSIT인데 계좌 정보가 온전하지 않다. 결과를 모르는 것으로 본다. orderNo={}",
+                    request.orderNo());
+            throw new PaymentTimeoutException();
+        }
+        return PgApproveResult.waitingForDeposit(body.paymentKey(), body.totalAmount(), method, virtualAccount);
+    }
+
+    /**
+     * 토스 결제수단(한글 문자열)을 우리 결제수단으로 바꾼다. {@code 카드}, {@code 가상계좌} 외의 값(간편결제, 계좌이체 등)은
+     * 우리 결제수단에 없으므로 null로 넘기고 원래 값을 남긴다. 어떻게 반영할지는 결과를 반영하는 쪽이 정한다.
+     */
+    private static PaymentMethod parseMethod(String value, String reference) {
+        if (TOSS_METHOD_CARD.equals(value)) {
+            return PaymentMethod.CARD;
+        }
+        if (TOSS_METHOD_VIRTUAL_ACCOUNT.equals(value)) {
+            return PaymentMethod.VIRTUAL_ACCOUNT;
+        }
+        if (value != null) {
+            log.warn("토스 결제수단이 우리 결제수단에 없다. ref={}, method={}", reference, value);
+        }
+        return null;
+    }
+
+    /**
+     * 계좌 정보를 읽는다. 은행 코드·계좌번호·입금 기한 중 하나라도 없거나 기한을 읽지 못하면 null.
+     * 입금 기한은 레퍼런스상 {@code yyyy-MM-dd'T'HH:mm:ss}(오프셋 없음)이지만 연동 가이드 예시는 {@code +09:00}을 붙이므로
+     * 둘 다 읽는다. 오프셋이 있으면 Asia/Seoul 시각으로 바꾼다. (실제 형식은 수동 E2E로 확인)
+     */
+    private static PgVirtualAccount toVirtualAccount(TossVirtualAccount account, String secret) {
+        if (account == null || account.bankCode() == null || account.bankCode().isBlank()
+                || account.accountNumber() == null || account.accountNumber().isBlank()) {
+            return null;
+        }
+        LocalDateTime dueDate = parseDueDate(account.dueDate());
+        if (dueDate == null) {
+            return null;
+        }
+        String normalizedSecret = secret == null || secret.isBlank() ? null : secret;
+        return new PgVirtualAccount(account.bankCode(), account.accountNumber(), dueDate, normalizedSecret);
+    }
+
+    private static LocalDateTime parseDueDate(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return OffsetDateTime.parse(value).atZoneSameInstant(SEOUL).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+            // 오프셋이 없는 형식이면 아래에서 읽는다.
+        }
+        try {
+            return LocalDateTime.parse(value);
+        } catch (DateTimeParseException e) {
+            log.warn("토스 가상계좌 입금 기한을 읽지 못했다. dueDate={}", value);
+            return null;
+        }
     }
 
     /** 본문이 비었거나 JSON이 아니어도 예외를 던지지 않고 null을 돌려준다. 상태 코드만으로 분류할 수 있어야 한다. */
@@ -351,11 +436,17 @@ public class TossPaymentClient implements PaymentClient {
     }
 
     /** 승인 성공 응답(Payment 객체) 중 필요한 필드만 읽는다. 새 필드가 추가되어도 영향받지 않는다. */
-    private record TossPayment(String paymentKey, String orderId, String status, long totalAmount) {
+    private record TossPayment(String paymentKey, String orderId, String status, long totalAmount, String method,
+                               TossVirtualAccount virtualAccount, String secret) {
     }
 
-    /** 결제 조회 응답(Payment 객체) 중 대사에 필요한 필드만 읽는다. */
-    private record TossLookupPayment(String paymentKey, String status, Long totalAmount) {
+    /** 결제 조회 응답(Payment 객체) 중 대사에 필요한 필드만 읽는다. ({@code secret}은 조회에서 늘 null이라 읽지 않는다) */
+    private record TossLookupPayment(String paymentKey, String status, Long totalAmount, String method,
+                                     TossVirtualAccount virtualAccount) {
+    }
+
+    /** Payment 객체의 {@code virtualAccount}. 입금 기한은 형식이 문서마다 달라 문자열로 받아 직접 읽는다. */
+    private record TossVirtualAccount(String bankCode, String accountNumber, String dueDate) {
     }
 
     private record TossError(String code, String message) {

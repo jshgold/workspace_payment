@@ -302,7 +302,7 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         Product product = saveProduct(5);
         Order order = saveOrder(product, 2);
         stateService().startPaying(command(order, "key-1", "payment-key-1"));
-        PgApproveResult approved = new PgApproveResult("payment-key-1", 2 * PRICE);
+        PgApproveResult approved = PgApproveResult.done("payment-key-1", 2 * PRICE, PaymentMethod.CARD);
 
         // when
         PaymentResponse first = stateService().complete(order.getId(), approved);

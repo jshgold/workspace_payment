@@ -9,12 +9,15 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
+import java.time.LocalDateTime;
 import java.util.Optional;
 
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentLookupRejectedException;
 import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgPaymentLookup;
+import com.payment.payment.domain.PgVirtualAccount;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PgPaymentStatus;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -58,6 +61,42 @@ class TossPaymentClientLookupTest {
         return """
                 {"code":"%s","message":"메시지"}
                 """.formatted(code);
+    }
+
+    @Test
+    @DisplayName("가상계좌 결제 조회면 결제수단 VIRTUAL_ACCOUNT와 계좌 정보를 돌려주고, 조회에는 secret이 없으므로 null이다")
+    void returnsVirtualAccount() {
+        // given
+        respondWith(200, """
+                {"paymentKey":"payment-key-1","orderId":"order-1","status":"WAITING_FOR_DEPOSIT","totalAmount":20000,
+                 "method":"가상계좌","secret":null,
+                 "virtualAccount":{"accountNumber":"X6516717114437","bankCode":"20","dueDate":"2026-12-05T10:00:00+09:00"}}
+                """);
+
+        // when
+        Optional<PgPaymentLookup> result = client.lookup(PAYMENT_KEY);
+
+        // then
+        assertThat(result).contains(new PgPaymentLookup(PgPaymentStatus.WAITING_FOR_DEPOSIT, 20_000L,
+                PaymentMethod.VIRTUAL_ACCOUNT,
+                new PgVirtualAccount("20", "X6516717114437", LocalDateTime.of(2026, 12, 5, 10, 0), null)));
+    }
+
+    @Test
+    @DisplayName("조회 응답의 계좌 정보가 온전하지 않아도 조회를 실패로 만들지 않고 계좌 정보만 null로 넘긴다 (처리는 대사가 정한다)")
+    void incompleteVirtualAccountIsNull() {
+        // given
+        respondWith(200, """
+                {"paymentKey":"payment-key-1","orderId":"order-1","status":"WAITING_FOR_DEPOSIT","totalAmount":20000,
+                 "method":"가상계좌","virtualAccount":{"bankCode":"20"}}
+                """);
+
+        // when
+        Optional<PgPaymentLookup> result = client.lookup(PAYMENT_KEY);
+
+        // then
+        assertThat(result).contains(new PgPaymentLookup(PgPaymentStatus.WAITING_FOR_DEPOSIT, 20_000L,
+                PaymentMethod.VIRTUAL_ACCOUNT, null));
     }
 
     @ParameterizedTest(name = "{0}")
