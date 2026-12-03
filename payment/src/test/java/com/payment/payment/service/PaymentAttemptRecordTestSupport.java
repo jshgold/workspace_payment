@@ -21,6 +21,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,7 +91,7 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
         fakePaymentClient.willDecline("한도 초과");
 
         // when
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY, PaymentMethod.CARD))
                 .isInstanceOf(PaymentDeclinedException.class);
 
         // then
@@ -111,12 +112,12 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
         Product product = saveProduct();
         Order order = saveOrder(product);
         fakePaymentClient.willDecline("한도 초과");
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY, PaymentMethod.CARD))
                 .isInstanceOf(PaymentDeclinedException.class);
 
         // when
         fakePaymentClient.willApprove();
-        Throwable retry = catchRetry(() -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2"));
+        Throwable retry = catchRetry(() -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2", PaymentMethod.CARD));
 
         // then
         assertThat(orderStatus(order))
@@ -138,7 +139,7 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
         fakePaymentClient.willTimeout();
 
         // when
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY, PaymentMethod.CARD))
                 .isInstanceOf(PaymentTimeoutException.class);
 
         // then
@@ -160,14 +161,14 @@ public abstract class PaymentAttemptRecordTestSupport extends IntegrationTestSup
         fakePaymentClient.willTimeout();
 
         // when
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY, PaymentMethod.CARD))
                 .isInstanceOf(PaymentTimeoutException.class);
 
         // then
         assertThat(orderStatus(order))
                 .as("응답을 놓친 주문은 진행 중(PAYING)이 아니라 결과 모름(PAYMENT_UNKNOWN)이어야 한다")
                 .isEqualTo("PAYMENT_UNKNOWN");
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, PAYMENT_KEY, PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS));
         assertThat(fakePaymentClient.approveCallCount())

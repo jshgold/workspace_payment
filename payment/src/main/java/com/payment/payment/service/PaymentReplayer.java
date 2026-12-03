@@ -64,7 +64,8 @@ class PaymentReplayer {
         return switch (payment.getStatus()) {
             case REQUESTED, UNKNOWN -> throw new BusinessException(ErrorCode.PAYMENT_IN_PROGRESS);
             case FAILED -> throw new BusinessException(ErrorCode.valueOf(payment.getFailureCode()));
-            case APPROVED, CANCELED -> {
+            // 입금 대기도 PG가 처리를 끝낸 결과(계좌 발급)라 저장된 결과로 답한다. 계좌 정보 응답은 승인 반영 단계에서 붙인다.
+            case WAITING_FOR_DEPOSIT, APPROVED, CANCELED -> {
                 Order order = orderRepository.findById(orderId)
                         .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
                 yield new StartPayingResult.Replayed(PaymentResponse.of(order, payment));

@@ -197,6 +197,24 @@ public class Order {
         this.status = OrderStatus.PAYMENT_UNKNOWN;
     }
 
+    /** 가상계좌가 발급돼 고객 입금을 기다린다. {@code PAYING → WAITING_FOR_DEPOSIT}. 재고는 쥔 채로 둔다. (5-4) */
+    public void markWaitingForDeposit() {
+        assertStatus(OrderStatus.PAYING, "입금 대기로 바꿀 수 없는 주문 상태입니다.");
+        this.status = OrderStatus.WAITING_FOR_DEPOSIT;
+    }
+
+    /** 입금 대사: 입금 확정 대기를 지나도 입금이 그대로다. {@code WAITING_FOR_DEPOSIT → PAID}. 재고는 건드리지 않는다. (5-4) */
+    public void confirmDeposit() {
+        assertStatus(OrderStatus.WAITING_FOR_DEPOSIT, "입금 확정할 수 없는 주문 상태입니다.");
+        this.status = OrderStatus.PAID;
+    }
+
+    /** 입금 대사: 입금 기한이 지났다. {@code WAITING_FOR_DEPOSIT → FAILED}. 재고 복구는 호출하는 쪽이 같은 트랜잭션에서 한다. (5-4) */
+    public void expireDeposit() {
+        assertStatus(OrderStatus.WAITING_FOR_DEPOSIT, "입금 기한 만료로 바꿀 수 없는 주문 상태입니다.");
+        this.status = OrderStatus.FAILED;
+    }
+
     /** PG 취소 호출 전에 주문을 선점한다. 결제 완료(PAID) 주문만 취소할 수 있다. */
     public void startCanceling() {
         assertStatus(OrderStatus.PAID, "결제 취소를 시작할 수 없는 주문 상태입니다.");
@@ -244,6 +262,12 @@ public class Order {
     public void confirmPaidByReconciliation() {
         assertAwaitingPaymentReconciliation();
         this.status = OrderStatus.PAID;
+    }
+
+    /** 대사: PG 조회로 가상계좌 발급이 확인됐다. {@code PAYING | PAYMENT_UNKNOWN → WAITING_FOR_DEPOSIT}. 재고는 쥔 채로 둔다. (5-4) */
+    public void confirmWaitingForDepositByReconciliation() {
+        assertAwaitingPaymentReconciliation();
+        this.status = OrderStatus.WAITING_FOR_DEPOSIT;
     }
 
     /** 대사: PG 조회로 돈이 나가지 않았음(또는 돌려줬음)이 확인됐다. {@code PAYING | PAYMENT_UNKNOWN → FAILED}. 재고 복구는 호출하는 쪽이 같은 트랜잭션에서 한다. */

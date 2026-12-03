@@ -607,4 +607,93 @@ class OrderTest {
                     .containsOnly(OrderItemCancelStatus.NOT_CANCELED);
         }
     }
+
+    @Test
+    @DisplayName("가상계좌: PAYING → WAITING_FOR_DEPOSIT → PAID (입금 확정)")
+    void depositConfirmed() {
+        // given
+        Order order = pendingOrder();
+        order.startPaying();
+
+        // when
+        order.markWaitingForDeposit();
+        OrderStatus waiting = order.getStatus();
+        order.confirmDeposit();
+
+        // then
+        assertThat(waiting).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PAID);
+    }
+
+    @Test
+    @DisplayName("가상계좌: WAITING_FOR_DEPOSIT에서 입금 기한이 지나면 FAILED(최종)가 되고 다시 결제를 시작할 수 없다")
+    void depositExpired() {
+        // given
+        Order order = pendingOrder();
+        order.startPaying();
+        order.markWaitingForDeposit();
+
+        // when
+        order.expireDeposit();
+
+        // then
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.FAILED);
+        assertThatThrownBy(order::startPaying).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(order::confirmDeposit).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("가상계좌: PAYING이 아니면 입금 대기로, WAITING_FOR_DEPOSIT이 아니면 입금 확정·기한 만료로 바꿀 수 없다")
+    void depositTransitionsRejectOtherStates() {
+        // given
+        Order pending = pendingOrder();
+        Order paid = pendingOrder();
+        paid.startPaying();
+        paid.markPaid();
+        Order unknown = pendingOrder();
+        unknown.startPaying();
+        unknown.markPaymentUnknown();
+
+        // when // then
+        assertThatThrownBy(pending::markWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::markWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(unknown::markWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::confirmDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::expireDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(unknown::expireDeposit).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("가상계좌 대사: PAYING·PAYMENT_UNKNOWN은 조회 결과로 WAITING_FOR_DEPOSIT이 되고, 그 밖의 상태는 거절된다")
+    void waitingForDepositByReconciliation() {
+        // given
+        Order paying = pendingOrder();
+        paying.startPaying();
+        Order unknown = pendingOrder();
+        unknown.startPaying();
+        unknown.markPaymentUnknown();
+        Order paid = pendingOrder();
+        paid.startPaying();
+        paid.markPaid();
+        Order waiting = pendingOrder();
+        waiting.startPaying();
+        waiting.markWaitingForDeposit();
+
+        // when
+        paying.confirmWaitingForDepositByReconciliation();
+        unknown.confirmWaitingForDepositByReconciliation();
+
+        // then
+        assertThat(paying.getStatus()).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(unknown.getStatus()).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThatThrownBy(paid::confirmWaitingForDepositByReconciliation).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(waiting::confirmWaitingForDepositByReconciliation).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("입금 대기 주문은 새 결제 요청에 \"처리 중\"으로 답할 상태다 (isPaymentInProgressOrDone)")
+    void waitingForDepositIsPaymentInProgress() {
+        // when // then
+        assertThat(OrderStatus.WAITING_FOR_DEPOSIT.isPaymentInProgressOrDone()).isTrue();
+    }
 }

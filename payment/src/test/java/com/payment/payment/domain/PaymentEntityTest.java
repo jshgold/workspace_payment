@@ -1,0 +1,140 @@
+package com.payment.payment.domain;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.payment.common.exception.ErrorCode;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+/** phase-05 5-4: 결제수단과 가상계좌 입금 대기 간선. (intent.md Payment 전이표) */
+class PaymentEntityTest {
+
+    private Payment requested(PaymentMethod method) {
+        return Payment.request(1L, "key-1", "payment-key-1", 20_000L, method);
+    }
+
+    @Test
+    @DisplayName("결제 시도는 요청의 결제수단을 담아 REQUESTED로, PG 호출 전 거절은 FAILED로 생성된다")
+    void storesMethod() {
+        // when
+        Payment card = requested(PaymentMethod.CARD);
+        Payment rejected = Payment.rejected(1L, "key-2", "payment-key-2", 20_000L,
+                PaymentMethod.VIRTUAL_ACCOUNT, ErrorCode.STOCK_NOT_AVAILABLE);
+
+        // then
+        assertThat(card.getMethod()).isEqualTo(PaymentMethod.CARD);
+        assertThat(card.getStatus()).isEqualTo(PaymentStatus.REQUESTED);
+        assertThat(rejected.getMethod()).isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(rejected.getStatus()).isEqualTo(PaymentStatus.FAILED);
+    }
+
+    @Test
+    @DisplayName("결제수단이 없으면 시도 기록을 만들 수 없다")
+    void methodIsRequired() {
+        // when // then
+        assertThatThrownBy(() -> Payment.request(1L, "key-1", "payment-key-1", 20_000L, null))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Payment.rejected(1L, "key-1", "payment-key-1", 20_000L, null,
+                ErrorCode.STOCK_NOT_AVAILABLE))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("가상계좌: REQUESTED → WAITING_FOR_DEPOSIT(승인 금액 없음) → APPROVED(입금 확정 때 승인 금액 기록)")
+    void depositConfirmed() {
+        // given
+        Payment payment = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+
+        // when
+        payment.markWaitingForDeposit();
+        PaymentStatus waiting = payment.getStatus();
+        Long approvedAmountWhileWaiting = payment.getApprovedAmount();
+        payment.confirmDeposit(20_000L);
+
+        // then
+        assertThat(waiting).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(approvedAmountWhileWaiting).isNull();
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(payment.getApprovedAmount()).isEqualTo(20_000L);
+    }
+
+    @Test
+    @DisplayName("가상계좌: 입금 기한이 지나면 WAITING_FOR_DEPOSIT → FAILED + VIRTUAL_ACCOUNT_EXPIRED")
+    void depositExpired() {
+        // given
+        Payment payment = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        payment.markWaitingForDeposit();
+
+        // when
+        payment.expireDeposit();
+
+        // then
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
+    }
+
+    @Test
+    @DisplayName("카드 결제는 입금 대기가 될 수 없다 (승인 반영·대사 모두)")
+    void cardCannotWaitForDeposit() {
+        // given
+        Payment card = requested(PaymentMethod.CARD);
+
+        // when // then
+        assertThatThrownBy(card::markWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(card::confirmWaitingForDepositByReconciliation).isInstanceOf(IllegalStateException.class);
+        assertThat(card.getStatus()).isEqualTo(PaymentStatus.REQUESTED);
+    }
+
+    @Test
+    @DisplayName("REQUESTED가 아니면 입금 대기로, WAITING_FOR_DEPOSIT이 아니면 입금 확정·기한 만료로 바꿀 수 없다")
+    void depositTransitionsRejectOtherStates() {
+        // given
+        Payment approved = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        approved.markWaitingForDeposit();
+        approved.confirmDeposit(20_000L);
+        Payment requested = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+
+        // when // then
+        assertThatThrownBy(approved::markWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> approved.confirmDeposit(20_000L)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(approved::expireDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> requested.confirmDeposit(20_000L)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(requested::expireDeposit).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("대사: REQUESTED·UNKNOWN 가상계좌 결제는 조회 결과로 WAITING_FOR_DEPOSIT이 되고 결과 모름 사유는 지워진다")
+    void waitingForDepositByReconciliation() {
+        // given
+        Payment requested = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        Payment unknown = Payment.request(2L, "key-2", "payment-key-2", 20_000L, PaymentMethod.VIRTUAL_ACCOUNT);
+        unknown.markUnknown(ErrorCode.PAYMENT_TIMEOUT, null);
+        Payment waiting = Payment.request(3L, "key-3", "payment-key-3", 20_000L, PaymentMethod.VIRTUAL_ACCOUNT);
+        waiting.markWaitingForDeposit();
+
+        // when
+        requested.confirmWaitingForDepositByReconciliation();
+        unknown.confirmWaitingForDepositByReconciliation();
+
+        // then
+        assertThat(requested.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(unknown.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(unknown.getFailureCode()).isNull();
+        assertThatThrownBy(waiting::confirmWaitingForDepositByReconciliation).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("입금 대기는 승인 대사의 대상이 아니다 (결과 모름이 아니라 아직 결과가 없는 것)")
+    void waitingForDepositIsNotAwaitingReconciliation() {
+        // given
+        Payment payment = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+
+        // when
+        payment.markWaitingForDeposit();
+
+        // then
+        assertThat(payment.isAwaitingReconciliation()).isFalse();
+    }
+}

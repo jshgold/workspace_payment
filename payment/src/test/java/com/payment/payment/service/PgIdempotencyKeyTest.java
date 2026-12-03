@@ -23,6 +23,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -204,7 +205,7 @@ class PgIdempotencyKeyTest extends IntegrationTestSupport {
     /** 주문마다 다른 클라이언트 멱등키와 paymentKey로 결제한다. */
     private PaymentResponse approve(Order order) {
         return approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId());
+                "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     private static ErrorCode errorCode(Throwable e) {

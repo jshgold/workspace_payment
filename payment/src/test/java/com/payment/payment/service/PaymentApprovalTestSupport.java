@@ -29,6 +29,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -101,8 +102,8 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Order order = saveOrder(product);
 
         // when
-        PaymentResponse first = approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1");
-        PaymentResponse second = approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1");
+        PaymentResponse first = approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD);
+        PaymentResponse second = approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD);
 
         // then
         assertThat(second).isEqualTo(first);
@@ -118,12 +119,12 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Product product = saveProduct(5);
         Order order = saveOrder(product);
         fakePaymentClient.willDecline("한도 초과");
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOf(PaymentDeclinedException.class);
 
         // when // then
         fakePaymentClient.willApprove();
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_DECLINED));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
@@ -141,11 +142,11 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Product product = saveProduct(5);
         Order order = saveOrder(product);
         fakePaymentClient.willTimeout();
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOf(PaymentTimeoutException.class);
 
         // when // then
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS));
         assertThat(fakePaymentClient.approveCallCount())
@@ -165,10 +166,10 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Product product = saveProduct(10);
         Order first = saveOrder(product);
         Order second = saveOrder(product);
-        approvalFacade.approve(first.getId(), "key-1", AMOUNT, "payment-key-1");
+        approvalFacade.approve(first.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD);
 
         // when // then
-        assertThatThrownBy(() -> approvalFacade.approve(second.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(second.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
@@ -184,10 +185,10 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         // given
         Product product = saveProduct(5);
         Order order = saveOrder(product);
-        approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1");
+        approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD);
 
         // when // then
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.IDEMPOTENCY_KEY_REUSED));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
@@ -204,7 +205,7 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Order order = saveOrder(product);
 
         // when // then
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REQUEST_AMOUNT_MISMATCH));
         assertThat(fakePaymentClient.approveCallCount()).isZero();
@@ -222,14 +223,14 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         // given
         Product product = saveProduct(5);
         Order order = saveOrder(product);
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOf(BusinessException.class);
 
         // when // then
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", 100L, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_REQUEST_AMOUNT_MISMATCH));
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.ORDER_NOT_PAYABLE));
         assertThat(fakePaymentClient.approveCallCount()).isZero();
@@ -243,15 +244,15 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
         Product product = saveProduct(5);
         Order order = saveOrder(product);
         setStock(product, 1);
-        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"))
+        assertThatThrownBy(() -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE));
 
         // when
         Throwable sameKey = catchThrowable(
-                () -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1"));
+                () -> approvalFacade.approve(order.getId(), "key-1", AMOUNT, "payment-key-1", PaymentMethod.CARD));
         Throwable newKey = catchThrowable(
-                () -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2"));
+                () -> approvalFacade.approve(order.getId(), "key-2", AMOUNT, "payment-key-2", PaymentMethod.CARD));
 
         // then
         assertThat(sameKey).isInstanceOfSatisfying(BusinessException.class,
@@ -330,7 +331,7 @@ public abstract class PaymentApprovalTestSupport extends IntegrationTestSupport 
                 ready.countDown();
                 try {
                     start.await();
-                    outcomes.add(new Outcome(approvalFacade.approve(orderId, key, AMOUNT, "payment-key-1"), null));
+                    outcomes.add(new Outcome(approvalFacade.approve(orderId, key, AMOUNT, "payment-key-1", PaymentMethod.CARD), null));
                 } catch (Throwable e) {
                     outcomes.add(new Outcome(null, e));
                 } finally {

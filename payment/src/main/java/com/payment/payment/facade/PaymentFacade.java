@@ -5,6 +5,7 @@ import com.payment.common.exception.ErrorCode;
 import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.dto.PaymentResponse;
@@ -67,7 +68,8 @@ public class PaymentFacade {
         this(paymentStateService, paymentClient, Duration.ZERO);
     }
 
-    public PaymentResponse approve(Long orderId, String idempotencyKey, long requestedAmount, String paymentKey) {
+    public PaymentResponse approve(Long orderId, String idempotencyKey, long requestedAmount, String paymentKey,
+                                   PaymentMethod method) {
         // 형식이 틀린 요청은 시도로 기록할 수 없으므로(필수 값 없음) 트랜잭션 전에 거절한다.
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException("멱등키는 필수입니다.");
@@ -75,13 +77,16 @@ public class PaymentFacade {
         if (paymentKey == null || paymentKey.isBlank()) {
             throw new IllegalArgumentException("결제 키는 필수입니다.");
         }
+        if (method == null) {
+            throw new IllegalArgumentException("결제수단은 필수입니다.");
+        }
 
         // [측정 전용] 구간별 소요 시간 기록. 흐름에는 영향이 없다. (PaymentSegmentTimer)
         PaymentSegmentTimer.start(orderId);
         String result = "FAIL";
         try {
             StartPayingResult started = PaymentSegmentTimer.time("startPaying", () -> paymentStateService.startPaying(
-                    new StartPayingCommand(orderId, idempotencyKey, requestedAmount, paymentKey)));
+                    new StartPayingCommand(orderId, idempotencyKey, requestedAmount, paymentKey, method)));
 
             PaymentResponse response = switch (started) {
                 case StartPayingResult.Replayed replayed -> {

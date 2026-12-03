@@ -118,7 +118,18 @@
     - 새 상태: 입금 대기(예: 주문 `WAITING_FOR_DEPOSIT`)와 그 전이(입금 완료, 입금 기한 만료, 입금 전 취소). `intent.md` 전이표부터 고친다.
     - 재고: 입금 대기 동안 재고를 쥐고 있을지(선차감 유지), 입금 기한을 얼마로 둘지
     - 입금 대기 주문의 만료를 기존 만료(`PENDING → EXPIRED`)와 어떻게 나눌지
-  - **진행 상태 (2026-12-03):** 정할 것을 결정 1~10으로 나눠 `docs/virtual-account-discussion.md`에서 하나씩 정하는 중. 결정 1(새 상태, `payment.method` + `payment_virtual_account` 테이블), 결정 2(선차감 유지, 입금 기한 24시간), 결정 3(입금 기한 만료 → 주문·Payment `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`), 결정 4(만료는 `due_date` + 10분 뒤 토스 조회로 판정, 기존 대사에 세 번째 회차로 합침, 계좌 반납은 E2E 확인 후), 결정 5(웹훅은 확인 요청만 기록하고 조회·전이는 대사가 함, 입금 확정 대기 5분), 결정 6(웹훅 기록 테이블 없음, 등록 웹훅은 `DEPOSIT_CALLBACK` 하나), 결정 7(입금 오류 역행 간선 없음, 확정 대기 5분을 넘긴 입금 취소는 `PAID` 유지 + `log.error`) 확정, 결정 8(입금 전 취소는 같은 `CANCELING`, 거절 시 Payment 상태로 복귀, 성공 시 `CANCELED`, 입금 확인 중이면 취소 409) 확정, 결정 9(`secret` 없는 주문은 비교 없이 대사 조회로 처리, 서명 헤더 검증은 하지 않음), 결정 10(입금 후 취소는 환불 계좌를 받아 토스에 넘기기만, 저장 안 함) 확정. **결정 1~10 확정. 다음은 `intent.md` 반영.** 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
+  - **진행 상태 (2026-12-03):** 정할 것을 결정 1~10으로 나눠 `docs/virtual-account-discussion.md`에서 하나씩 정하는 중. 결정 1(새 상태, `payment.method` + `payment_virtual_account` 테이블), 결정 2(선차감 유지, 입금 기한 24시간), 결정 3(입금 기한 만료 → 주문·Payment `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`), 결정 4(만료는 `due_date` + 10분 뒤 토스 조회로 판정, 기존 대사에 세 번째 회차로 합침, 계좌 반납은 E2E 확인 후), 결정 5(웹훅은 확인 요청만 기록하고 조회·전이는 대사가 함, 입금 확정 대기 5분), 결정 6(웹훅 기록 테이블 없음, 등록 웹훅은 `DEPOSIT_CALLBACK` 하나), 결정 7(입금 오류 역행 간선 없음, 확정 대기 5분을 넘긴 입금 취소는 `PAID` 유지 + `log.error`) 확정, 결정 8(입금 전 취소는 같은 `CANCELING`, 거절 시 Payment 상태로 복귀, 성공 시 `CANCELED`, 입금 확인 중이면 취소 409) 확정, 결정 9(`secret` 없는 주문은 비교 없이 대사 조회로 처리, 서명 헤더 검증은 하지 않음), 결정 10(입금 후 취소는 환불 계좌를 받아 토스에 넘기기만, 저장 안 함) 확정. **결정 1~10 확정. `intent.md`·`ARCHITECTURE.md` 반영 완료(2026-12-03). `payment.method`는 승인 요청에 필수로 받는다(구현 전 추가 결정 A). 다음은 아래 구현 순서 1단계.**
+  - **구현 순서 (2026-12-03 사용자 확인).** 단계 하나씩 진행하고 끝나면 멈춰 보고한다.
+    - [x] 1. 스키마·도메인: V15(`payment.method` + 기존 행 `CARD`, `payment_virtual_account`), `PaymentMethod`, 주문·Payment `WAITING_FOR_DEPOSIT`, 엔티티 전이 메서드, `ApprovePaymentRequest.method` 필수 → 엔티티·마이그레이션 테스트
+      - 완료 (2026-12-03): 입금 대기 쪽 간선(발급, 대사 발급, 입금 확정, 기한 만료)만 엔티티에 넣음. 취소 쪽 간선(`WAITING_FOR_DEPOSIT → CANCELING`, 복귀, Payment `WAITING_FOR_DEPOSIT → CANCELED`)은 기존 메서드를 넓히는 일이라 7단계에서 409 검사와 함께. 대상 조회 인덱스는 6단계. 결제·주문 패키지 342개 통과
+    - [ ] 2. PG 응답 확장: 승인·조회 응답에 상태·결제수단·계좌 정보(은행, 계좌번호, `dueDate`, `secret`). `TossPaymentClient` 파싱, 가짜 PG 가상계좌 시나리오 → 클라이언트 테스트
+    - [ ] 3. 승인 반영: 응답 `WAITING_FOR_DEPOSIT`이면 주문·Payment 전이 + 같은 트랜잭션에서 계좌 행 생성 → `PaymentFacadeTest`
+    - [ ] 4. 승인 대사: 조회 `WAITING_FOR_DEPOSIT`이면 `log.error`(④) 대신 전이 + 계좌 행 생성(`secret` NULL) → `PaymentReconciliationTest`
+    - [ ] 5. 웹훅 API: `secret` 비교(NULL이면 건너뜀) 후 `check_requested_at`만 기록, 200. 불일치 응답 코드는 이 단계에서 제안 → 컨트롤러 테스트
+    - [ ] 6. 입금 대사 회차: 세 번째 회차, 대상 조회(인덱스), 확정 대기 5분, 기한 만료 `FAILED` + 재고 복구 → 대사 테스트
+    - [ ] 7. 입금 전 취소: `WAITING_FOR_DEPOSIT → CANCELING`, 입금 확인 중 409, 거절·대사 시 Payment 상태로 복귀, 성공 시 Payment `WAITING_FOR_DEPOSIT → CANCELED` → 취소 테스트
+    - [ ] 8. 입금 후 취소: 환불 계좌(가상계좌 + `PAID`일 때 필수), 토스에 넘기기만 → 취소 테스트
+    - [ ] 9. 완료 조건: 발급 → 웹훅 → `PAID`, 기한 만료, 웹훅 재전송, 웹훅 유실 후 대사 확정 시나리오 테스트. 실제 토스는 수동 E2E 기록 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
   - 토스 가상계좌 발급 응답과 입금 완료 웹훅을 공식 문서로 확인한다. 기억에 의존하지 않는다.
   - 웹훅 수신 API: 웹훅 진위 확인, 같은 웹훅 재전송 멱등 처리, 웹훅 유실 대비(대사 조회로 확정)
   - 대사 구현 세부 ④(`WAITING_FOR_DEPOSIT`이 오면 `log.error`만)를 새 흐름에 맞게 바꾼다.

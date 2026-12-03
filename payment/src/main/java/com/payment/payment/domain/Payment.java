@@ -67,6 +67,11 @@ public class Payment {
     @Column(name = "approved_amount")
     private Long approvedAmount;
 
+    /** 결제수단. 승인 요청에서 받아 시도 기록을 만들 때 저장한다. (phase-05 5-4) */
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 20)
+    private PaymentMethod method;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private PaymentStatus status;
@@ -84,32 +89,35 @@ public class Payment {
     private LocalDateTime updatedAt;
 
     @Builder(access = AccessLevel.PRIVATE)
-    private Payment(Long orderId, String paymentKey, String idempotencyKey, long amount,
+    private Payment(Long orderId, String paymentKey, String idempotencyKey, long amount, PaymentMethod method,
                     PaymentStatus status, String failureCode) {
         this.orderId = orderId;
         this.paymentKey = paymentKey;
         this.idempotencyKey = idempotencyKey;
         this.amount = amount;
+        this.method = method;
         this.status = status;
         this.failureCode = failureCode;
     }
 
     /** PG 승인을 호출하기 직전의 시도 기록. */
-    public static Payment request(Long orderId, String idempotencyKey, String paymentKey, long amount) {
-        validate(orderId, idempotencyKey, paymentKey, amount);
+    public static Payment request(Long orderId, String idempotencyKey, String paymentKey, long amount,
+                                  PaymentMethod method) {
+        validate(orderId, idempotencyKey, paymentKey, amount, method);
         return Payment.builder()
                 .orderId(orderId)
                 .idempotencyKey(idempotencyKey)
                 .paymentKey(paymentKey)
                 .amount(amount)
+                .method(method)
                 .status(PaymentStatus.REQUESTED)
                 .build();
     }
 
     /** PG를 부르기 전에 거절한 시도 기록. (재고 부족, 요청 금액 불일치) */
     public static Payment rejected(Long orderId, String idempotencyKey, String paymentKey, long amount,
-                                   ErrorCode failureCode) {
-        validate(orderId, idempotencyKey, paymentKey, amount);
+                                   PaymentMethod method, ErrorCode failureCode) {
+        validate(orderId, idempotencyKey, paymentKey, amount, method);
         if (failureCode == null) {
             throw new IllegalArgumentException("실패 코드는 필수입니다.");
         }
@@ -118,6 +126,7 @@ public class Payment {
                 .idempotencyKey(idempotencyKey)
                 .paymentKey(paymentKey)
                 .amount(amount)
+                .method(method)
                 .status(PaymentStatus.FAILED)
                 .failureCode(failureCode.name())
                 .build();
@@ -157,6 +166,34 @@ public class Payment {
         this.approvedAmount = approvedAmount;
     }
 
+    /**
+     * 가상계좌가 발급됐다. 돈은 아직 들어오지 않았다. {@code REQUESTED → WAITING_FOR_DEPOSIT} (5-4)
+     * 승인 금액({@code approved_amount})은 입금이 확정될 때 남긴다.
+     */
+    public void markWaitingForDeposit() {
+        assertStatus(PaymentStatus.REQUESTED, "입금 대기로 바꿀 수 없는 결제 상태입니다.");
+        assertVirtualAccount();
+        this.status = PaymentStatus.WAITING_FOR_DEPOSIT;
+    }
+
+    /**
+     * 입금 대사: 입금 확정 대기를 지나도 입금이 그대로다. {@code WAITING_FOR_DEPOSIT → APPROVED} (5-4)
+     *
+     * @param approvedAmount PG 조회로 확인한 결제 금액
+     */
+    public void confirmDeposit(long approvedAmount) {
+        assertStatus(PaymentStatus.WAITING_FOR_DEPOSIT, "입금 확정할 수 없는 결제 상태입니다.");
+        this.status = PaymentStatus.APPROVED;
+        this.approvedAmount = approvedAmount;
+    }
+
+    /** 입금 대사: 입금 기한이 지났다. {@code WAITING_FOR_DEPOSIT → FAILED} + {@code VIRTUAL_ACCOUNT_EXPIRED} (5-4) */
+    public void expireDeposit() {
+        assertStatus(PaymentStatus.WAITING_FOR_DEPOSIT, "입금 기한 만료로 바꿀 수 없는 결제 상태입니다.");
+        this.status = PaymentStatus.FAILED;
+        this.failureCode = ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name();
+    }
+
     /** 승인된 결제의 취소가 확정됐다. */
     public void cancel() {
         assertStatus(PaymentStatus.APPROVED, "취소 처리할 수 없는 결제 상태입니다.");
@@ -186,6 +223,17 @@ public class Payment {
     }
 
     /**
+     * 대사: PG 조회로 가상계좌 발급이 확인됐다. {@code REQUESTED | UNKNOWN → WAITING_FOR_DEPOSIT} (5-4)
+     * 결과 모름 사유는 결과가 확정됐으므로 지운다.
+     */
+    public void confirmWaitingForDepositByReconciliation() {
+        assertAwaitingReconciliation();
+        assertVirtualAccount();
+        this.status = PaymentStatus.WAITING_FOR_DEPOSIT;
+        this.failureCode = null;
+    }
+
+    /**
      * 대사: 돈이 나가지 않았거나 돌려줬음이 확인됐다. {@code REQUESTED | UNKNOWN → FAILED} (4-4)
      *
      * @param approvedAmount PG가 승인했다가 취소된 금액을 알면 그 금액, 아니면 기존 값을 유지하도록 null
@@ -210,6 +258,16 @@ public class Payment {
         this.approvedAmount = approvedAmount;
     }
 
+    /**
+     * 입금 대기는 가상계좌에만 있다. 토스 응답의 결제수단이 저장된 값과 다르면 응답을 따라 먼저 고친 뒤 부른다.
+     * (그 보정은 승인 반영 단계에서 만든다)
+     */
+    private void assertVirtualAccount() {
+        if (this.method != PaymentMethod.VIRTUAL_ACCOUNT) {
+            throw new IllegalStateException("가상계좌 결제만 입금 대기가 될 수 있습니다. 결제수단: " + this.method);
+        }
+    }
+
     private void assertAwaitingReconciliation() {
         if (!isAwaitingReconciliation()) {
             throw new IllegalStateException("대사로 확정할 수 없는 결제 상태입니다. 현재 상태: " + this.status);
@@ -220,7 +278,8 @@ public class Payment {
         return this.orderId.equals(orderId);
     }
 
-    private static void validate(Long orderId, String idempotencyKey, String paymentKey, long amount) {
+    private static void validate(Long orderId, String idempotencyKey, String paymentKey, long amount,
+                                 PaymentMethod method) {
         if (orderId == null) {
             throw new IllegalArgumentException("주문 ID는 필수입니다.");
         }
@@ -238,6 +297,9 @@ public class Payment {
         }
         if (amount <= 0) {
             throw new IllegalArgumentException("결제 금액은 0보다 커야 합니다.");
+        }
+        if (method == null) {
+            throw new IllegalArgumentException("결제수단은 필수입니다.");
         }
     }
 

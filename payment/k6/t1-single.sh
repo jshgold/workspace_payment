@@ -30,7 +30,7 @@ approve() {
   pause
   local before=$(wc -l < $LOG)
   local code=$(curl -s -o $OUT/$name.body -w '%{http_code}' -X POST $BASE/api/orders/$id/payments/approve \
-    -H $J -H "Idempotency-Key: t1-$id-$(date +%s)-$RANDOM" -d "{\"amount\":$amount,\"paymentKey\":\"t1-payment-key-$id\"}")
+    -H $J -H "Idempotency-Key: t1-$id-$(date +%s)-$RANDOM" -d "{\"amount\":$amount,\"paymentKey\":\"t1-payment-key-$id\",\"method\":\"CARD\"}")
   pause
   local after=$(wc -l < $LOG)
   sed -n "$((before + 1)),${after}p" $LOG > $OUT/$name.log
