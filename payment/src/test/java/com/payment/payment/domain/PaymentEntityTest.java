@@ -137,4 +137,39 @@ class PaymentEntityTest {
         // then
         assertThat(payment.isAwaitingReconciliation()).isFalse();
     }
+
+    @Test
+    @DisplayName("토스 응답의 결제수단이 저장한 값과 다르면 응답으로 고치고 true를, 같거나 null이면 그대로 두고 false를 돌려준다")
+    void correctMethod() {
+        // given
+        Payment differs = requested(PaymentMethod.CARD);
+        Payment same = requested(PaymentMethod.CARD);
+        Payment noValue = requested(PaymentMethod.CARD);
+
+        // when
+        boolean corrected = differs.correctMethod(PaymentMethod.VIRTUAL_ACCOUNT);
+        boolean unchanged = same.correctMethod(PaymentMethod.CARD);
+        boolean ignored = noValue.correctMethod(null);
+
+        // then
+        assertThat(corrected).isTrue();
+        assertThat(differs.getMethod()).isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(unchanged).isFalse();
+        assertThat(same.getMethod()).isEqualTo(PaymentMethod.CARD);
+        assertThat(ignored).isFalse();
+        assertThat(noValue.getMethod()).isEqualTo(PaymentMethod.CARD);
+    }
+
+    @Test
+    @DisplayName("결과가 확정된 결제(APPROVED)의 결제수단은 바꿀 수 없다")
+    void correctMethodAfterResultIsRejected() {
+        // given
+        Payment payment = requested(PaymentMethod.CARD);
+        payment.approve(20_000L);
+
+        // when // then
+        assertThatThrownBy(() -> payment.correctMethod(PaymentMethod.VIRTUAL_ACCOUNT))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(payment.getMethod()).isEqualTo(PaymentMethod.CARD);
+    }
 }

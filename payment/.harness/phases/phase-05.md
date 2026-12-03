@@ -22,7 +22,8 @@
       - 완료 (2026-12-03): 입금 대기 쪽 간선(발급, 대사 발급, 입금 확정, 기한 만료)만 엔티티에 넣음. 취소 쪽 간선(`WAITING_FOR_DEPOSIT → CANCELING`, 복귀, Payment `WAITING_FOR_DEPOSIT → CANCELED`)은 기존 메서드를 넓히는 일이라 7단계에서 409 검사와 함께. 대상 조회 인덱스는 6단계. 결제·주문 패키지 342개 통과
     - [x] 2. PG 응답 확장: 승인·조회 응답에 상태·결제수단·계좌 정보(은행, 계좌번호, `dueDate`, `secret`). `TossPaymentClient` 파싱, 가짜 PG 가상계좌 시나리오 → 클라이언트 테스트
       - 완료 (2026-12-04): `PgApproveResult`(status·method·virtualAccount), `PgPaymentLookup`(method·virtualAccount), `PgVirtualAccount`. 토스 `method`는 `카드`/`가상계좌`만 바꾸고 나머지(간편결제 등)는 null + `log.warn`(처리는 3단계). `dueDate`는 오프셋 유무 둘 다 읽음(오프셋 있으면 서울 시각). 승인 `WAITING_FOR_DEPOSIT`인데 계좌 정보가 온전하지 않으면 기존 규칙대로 결과 모름. **3단계 전 임시 막음:** `PaymentFacade`가 `WAITING_FOR_DEPOSIT` 결과를 `PAID`로 반영하지 않고 결과 모름으로 남김(TODO, 3단계에서 실제 전이로 교체). 가짜 PG `willIssueVirtualAccount()`, `willLookup(PgPaymentLookup)`. 결제·주문 패키지 361개 통과
-    - [ ] 3. 승인 반영: 응답 `WAITING_FOR_DEPOSIT`이면 주문·Payment 전이 + 같은 트랜잭션에서 계좌 행 생성 → `PaymentFacadeTest`
+    - [x] 3. 승인 반영: 응답 `WAITING_FOR_DEPOSIT`이면 주문·Payment 전이 + 같은 트랜잭션에서 계좌 행 생성 → `PaymentFacadeTest`
+      - 완료 (2026-12-04): `PaymentStateService.issueVirtualAccount`(주문 락 → 결제수단 보정 → 전이 → 계좌 행, 중복 반영은 기존 결과 반환, 이벤트 없음). 2단계 임시 막음(결과 모름) 제거. 금액 불일치는 카드와 같은 보상 취소, 반영 실패는 결과 모름(`approved_amount` 없음). 응답에 `virtualAccount`(은행·계좌번호·기한, `secret` 제외), 같은 키 재요청도 같은 계좌(A). 결제수단이 토스 응답과 다르면 응답을 따르고 `log.error`, 실패로 돌려주지 않음(B, `Payment.correctMethod`, `complete`에도 적용). `VirtualAccountApprovalTest` 8개. 결제·주문 패키지 373개 통과
     - [ ] 4. 승인 대사: 조회 `WAITING_FOR_DEPOSIT`이면 `log.error`(④) 대신 전이 + 계좌 행 생성(`secret` NULL) → `PaymentReconciliationTest`
     - [ ] 5. 웹훅 API: `secret` 비교(NULL이면 건너뜀) 후 `check_requested_at`만 기록, 200. 불일치 응답 코드는 이 단계에서 제안 → 컨트롤러 테스트
     - [ ] 6. 입금 대사 회차: 세 번째 회차, 대상 조회(인덱스), 확정 대기 5분, 기한 만료 `FAILED` + 재고 복구 → 대사 테스트

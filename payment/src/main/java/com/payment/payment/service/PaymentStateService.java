@@ -33,6 +33,13 @@ public interface PaymentStateService {
     PaymentResponse complete(Long orderId, PgApproveResult approveResult);
 
     /**
+     * PG가 가상계좌를 발급했다. 주문 PAYING → WAITING_FOR_DEPOSIT, Payment REQUESTED → WAITING_FOR_DEPOSIT,
+     * 발급된 계좌({@code secret} 포함) 기록을 한 트랜잭션에서 한다. 재고는 쥔 채로 두고, 결제 완료 이벤트는 내지 않는다(입금 확정 때).
+     * 이미 WAITING_FOR_DEPOSIT인 주문이면(중복 반영) 예외 없이 기존 결과를 돌려준다. (phase-05 5-4)
+     */
+    PaymentResponse issueVirtualAccount(Long orderId, PgApproveResult approveResult);
+
+    /**
      * 돈이 나가지 않았음이 확정된 실패를 기록한다. 주문 PAYING → FAILED, Payment → FAILED, 재고 복구를 한 트랜잭션에서 한다.
      *
      * @param approvedAmount PG가 승인했다가 보상 취소한 경우 그 승인 금액, 승인 응답이 없었으면 null

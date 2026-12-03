@@ -49,7 +49,7 @@ class PaymentCancelFacadeTest {
     private static final CancelTarget TARGET = new CancelTarget(CANCEL_ID, ORDER_ID, PAYMENT_KEY);
     private static final StartCancelCommand COMMAND = new StartCancelCommand(ORDER_ID, KEY, REASON);
     private static final PaymentResponse CANCELED =
-            new PaymentResponse(ORDER_ID, 5L, PAYMENT_KEY, 20_000L, OrderStatus.CANCELED, PaymentStatus.CANCELED);
+            new PaymentResponse(ORDER_ID, 5L, PAYMENT_KEY, 20_000L, OrderStatus.CANCELED, PaymentStatus.CANCELED, null);
 
     @Mock
     private PaymentCancelStateService stateService;

@@ -16,8 +16,11 @@ import com.payment.common.exception.GlobalExceptionHandler;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.dto.PaymentResponse;
+import com.payment.payment.dto.VirtualAccountResponse;
 import com.payment.payment.facade.PaymentFacade;
 import com.payment.payment.domain.PaymentMethod;
+
+import java.time.LocalDateTime;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -48,7 +51,7 @@ class PaymentControllerTest {
     void approveSuccess() throws Exception {
         // given
         given(paymentFacade.approve(1L, "key-1", 20_000L, "payment-key-1", PaymentMethod.CARD))
-                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.PAID, PaymentStatus.APPROVED));
+                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.PAID, PaymentStatus.APPROVED, null));
 
         // when // then
         mockMvc.perform(post(URL)
@@ -153,12 +156,13 @@ class PaymentControllerTest {
     }
 
     @Test
-    @DisplayName("가상계좌 결제 요청이면 method=VIRTUAL_ACCOUNT를 Facade에 그대로 넘긴다")
+    @DisplayName("가상계좌 결제 요청이면 method=VIRTUAL_ACCOUNT를 Facade에 그대로 넘기고, 응답에 입금할 계좌(은행·계좌번호·기한)를 담는다")
     void passesVirtualAccountMethod() throws Exception {
         // given
         given(paymentFacade.approve(1L, "key-1", 20_000L, "payment-key-1", PaymentMethod.VIRTUAL_ACCOUNT))
                 .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L,
-                        OrderStatus.WAITING_FOR_DEPOSIT, PaymentStatus.WAITING_FOR_DEPOSIT));
+                        OrderStatus.WAITING_FOR_DEPOSIT, PaymentStatus.WAITING_FOR_DEPOSIT,
+                        new VirtualAccountResponse("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0))));
 
         // when // then
         mockMvc.perform(post(URL)
@@ -168,7 +172,11 @@ class PaymentControllerTest {
                                 {"amount": 20000, "paymentKey": "payment-key-1", "method": "VIRTUAL_ACCOUNT"}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.orderStatus").value("WAITING_FOR_DEPOSIT"));
+                .andExpect(jsonPath("$.orderStatus").value("WAITING_FOR_DEPOSIT"))
+                .andExpect(jsonPath("$.virtualAccount.bankCode").value("20"))
+                .andExpect(jsonPath("$.virtualAccount.accountNumber").value("X6000000000000"))
+                .andExpect(jsonPath("$.virtualAccount.dueDate").value("2026-12-05T10:00:00"))
+                .andExpect(jsonPath("$.virtualAccount.secret").doesNotExist());
     }
 
     @Test
