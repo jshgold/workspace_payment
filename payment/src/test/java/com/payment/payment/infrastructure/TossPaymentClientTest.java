@@ -12,9 +12,13 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpConnectTimeoutException;
+import java.time.LocalDateTime;
 
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
+import com.payment.payment.domain.PaymentMethod;
+import com.payment.payment.domain.PgPaymentStatus;
+import com.payment.payment.domain.PgVirtualAccount;
 import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
@@ -181,11 +185,107 @@ class TossPaymentClientTest {
                 .hasMessageContaining(code);
     }
 
-    @Test
-    @DisplayName("2xx인데 상태가 DONE이 아니면 돈이 나갔을 수 있으므로 결과를 모르는 것으로 본다")
-    void nonDoneStatusIsUnknown() {
+    @ParameterizedTest(name = "{0}")
+    @CsvSource({"IN_PROGRESS", "READY", "ABORTED"})
+    @DisplayName("2xx인데 상태가 DONE·WAITING_FOR_DEPOSIT이 아니면 돈이 나갔을 수 있으므로 결과를 모르는 것으로 본다")
+    void nonDoneStatusIsUnknown(String status) {
         // given
-        respondWith(200, payment("WAITING_FOR_DEPOSIT", ORDER_NO, 30_000));
+        respondWith(200, payment(status, ORDER_NO, 30_000));
+
+        // when // then
+        assertThatThrownBy(() -> client.approve(request())).isInstanceOf(PaymentTimeoutException.class);
+    }
+
+    @Test
+    @DisplayName("DONE 응답의 결제수단 '카드'는 CARD로 읽고 상태는 DONE, 가상계좌 정보는 없다")
+    void doneCarriesCardMethod() {
+        // given
+        respondWith(200, payment("DONE", ORDER_NO, 30_000));
+
+        // when
+        PgApproveResult result = client.approve(request());
+
+        // then
+        assertThat(result.status()).isEqualTo(PgPaymentStatus.DONE);
+        assertThat(result.method()).isEqualTo(PaymentMethod.CARD);
+        assertThat(result.virtualAccount()).isNull();
+    }
+
+    @Test
+    @DisplayName("우리 결제수단에 없는 토스 결제수단(간편결제)은 거절하지 않고 결제수단만 null로 넘긴다")
+    void unknownMethodIsNull() {
+        // given
+        respondWith(200, """
+                {"paymentKey":"payment-key-1","orderId":"%s","status":"DONE","totalAmount":30000,"method":"간편결제"}
+                """.formatted(ORDER_NO));
+
+        // when
+        PgApproveResult result = client.approve(request());
+
+        // then
+        assertThat(result.status()).isEqualTo(PgPaymentStatus.DONE);
+        assertThat(result.method()).isNull();
+    }
+
+    private static String virtualAccountPayment(String virtualAccountJson) {
+        return """
+                {"paymentKey":"payment-key-1","orderId":"%s","status":"WAITING_FOR_DEPOSIT","totalAmount":30000,
+                 "method":"가상계좌","secret":"ps_secret_1","virtualAccount":%s}
+                """.formatted(ORDER_NO, virtualAccountJson);
+    }
+
+    @Test
+    @DisplayName("WAITING_FOR_DEPOSIT 응답이면 가상계좌 발급 결과로 은행 코드, 계좌번호, 입금 기한, secret을 돌려준다")
+    void waitingForDepositReturnsVirtualAccount() {
+        // given
+        respondWith(200, virtualAccountPayment("""
+                {"accountType":"일반","accountNumber":"X6516717114437","bankCode":"20","customerName":"홍길동",
+                 "dueDate":"2026-12-05T10:00:00","refundStatus":"NONE","expired":false,"settlementStatus":"INCOMPLETED"}
+                """));
+
+        // when
+        PgApproveResult result = client.approve(request());
+
+        // then
+        assertThat(result.status()).isEqualTo(PgPaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(result.method()).isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(result.approvedAmount()).isEqualTo(30_000L);
+        assertThat(result.virtualAccount()).isEqualTo(new PgVirtualAccount(
+                "20", "X6516717114437", LocalDateTime.of(2026, 12, 5, 10, 0), "ps_secret_1"));
+    }
+
+    @ParameterizedTest(name = "{0} → {1}")
+    @CsvSource({
+            "2026-12-05T10:00:00+09:00, 2026-12-05T10:00:00",
+            "2026-12-05T01:00:00Z, 2026-12-05T10:00:00",
+            "2026-12-05T10:00:00, 2026-12-05T10:00:00"
+    })
+    @DisplayName("입금 기한은 오프셋이 있으면 서울 시각으로 바꾸고, 없으면 그대로 읽는다 (문서마다 형식이 달라 둘 다 받는다)")
+    void parsesDueDateWithOrWithoutOffset(String dueDate, String expected) {
+        // given
+        respondWith(200, virtualAccountPayment("""
+                {"accountNumber":"X6516717114437","bankCode":"20","dueDate":"%s"}
+                """.formatted(dueDate)));
+
+        // when
+        PgApproveResult result = client.approve(request());
+
+        // then
+        assertThat(result.virtualAccount().dueDate()).isEqualTo(LocalDateTime.parse(expected));
+    }
+
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', value = {
+            "null",
+            "{\"bankCode\":\"20\",\"dueDate\":\"2026-12-05T10:00:00\"}",
+            "{\"accountNumber\":\"X6516717114437\",\"dueDate\":\"2026-12-05T10:00:00\"}",
+            "{\"accountNumber\":\"X6516717114437\",\"bankCode\":\"20\"}",
+            "{\"accountNumber\":\"X6516717114437\",\"bankCode\":\"20\",\"dueDate\":\"12/05 10:00\"}"
+    })
+    @DisplayName("WAITING_FOR_DEPOSIT인데 계좌 정보가 없거나 빠졌거나 기한을 읽지 못하면 고객이 입금할 수 없으므로 결과 모름으로 본다")
+    void waitingForDepositWithoutAccountIsUnknown(String virtualAccountJson) {
+        // given
+        respondWith(200, virtualAccountPayment(virtualAccountJson));
 
         // when // then
         assertThatThrownBy(() -> client.approve(request())).isInstanceOf(PaymentTimeoutException.class);

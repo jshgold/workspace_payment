@@ -1,5 +1,11 @@
 package com.payment.payment.infrastructure;
 
+import com.payment.payment.domain.PgVirtualAccount;
+import com.payment.payment.domain.PgPaymentStatus;
+import com.payment.payment.domain.PgPaymentLookup;
+import com.payment.payment.domain.PaymentMethod;
+import java.util.Optional;
+import java.time.LocalDateTime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
@@ -237,5 +243,57 @@ class FakePaymentClientTest {
         assertThat(newKey.alreadyCanceled()).isFalse();
         assertThat(client.cancelCallCount()).isEqualTo(3);
         assertThat(client.cancelProcessedCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("가상계좌 발급 시나리오는 WAITING_FOR_DEPOSIT과 계좌 정보(secret 포함)를 돌려주고, 같은 멱등키 재요청에는 같은 계좌를 돌려준다")
+    void issueVirtualAccount() {
+        // given
+        client.willIssueVirtualAccount();
+
+        // when
+        PgApproveResult first = client.approve(request());
+        PgApproveResult replayed = client.approve(request());
+
+        // then
+        assertThat(first.status()).isEqualTo(PgPaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(first.method()).isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(first.approvedAmount()).isEqualTo(30_000L);
+        assertThat(first.virtualAccount().secret()).isNotBlank();
+        assertThat(first.virtualAccount().dueDate()).isAfter(LocalDateTime.now());
+        assertThat(replayed).isEqualTo(first);
+        assertThat(client.approveProcessedCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("reset 후에는 가상계좌 시나리오가 풀려 기본 카드 승인(DONE, CARD)으로 돌아간다")
+    void resetClearsVirtualAccountScenario() {
+        // given
+        client.willIssueVirtualAccount();
+        client.reset();
+
+        // when
+        PgApproveResult result = client.approve(request());
+
+        // then
+        assertThat(result.status()).isEqualTo(PgPaymentStatus.DONE);
+        assertThat(result.method()).isEqualTo(PaymentMethod.CARD);
+        assertThat(result.virtualAccount()).isNull();
+    }
+
+    @Test
+    @DisplayName("조회 결과를 통째로 정하면 결제수단과 가상계좌 정보까지 그대로 돌려준다")
+    void lookupWithVirtualAccount() {
+        // given
+        PgPaymentLookup expected = new PgPaymentLookup(PgPaymentStatus.WAITING_FOR_DEPOSIT, 30_000L,
+                PaymentMethod.VIRTUAL_ACCOUNT,
+                new PgVirtualAccount("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0), null));
+        client.willLookup(expected);
+
+        // when
+        Optional<PgPaymentLookup> result = client.lookup("payment-key-1");
+
+        // then
+        assertThat(result).contains(expected);
     }
 }

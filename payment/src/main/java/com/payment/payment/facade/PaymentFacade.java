@@ -6,6 +6,7 @@ import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentMethod;
+import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.dto.PaymentResponse;
@@ -107,6 +108,16 @@ public class PaymentFacade {
 
     private PaymentResponse approveWithPg(PaymentTarget target, String paymentKey) {
         PgApproveResult approveResult = requestApproval(target, paymentKey);
+
+        if (approveResult.isWaitingForDeposit()) {
+            // TODO(5-4 3단계): WAITING_FOR_DEPOSIT 전이 + 계좌 행 생성으로 바꾼다.
+            // 그 전까지는 입금 전 주문을 PAID로 반영하지 않도록 지금까지처럼 결과 모름으로 둔다.
+            log.error("가상계좌 승인 결과 반영은 아직 구현되지 않았다. 결과 모름으로 남긴다. orderId={}, pgTransactionId={}",
+                    target.orderId(), approveResult.pgTransactionId());
+            PaymentTimeoutException unknown = new PaymentTimeoutException();
+            recordUnknown(target.orderId(), null, approveResult.approvedAmount(), unknown);
+            throw unknown;
+        }
 
         if (approveResult.approvedAmount() != target.amount()) {
             log.error("PG 승인 금액 불일치. orderId={}, 서버 금액={}, 승인 금액={}",

@@ -1,6 +1,7 @@
 package com.payment.payment.infrastructure;
 
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -15,12 +16,14 @@ import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentLookupRejectedException;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.domain.PgCancelResult;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
+import com.payment.payment.domain.PgVirtualAccount;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,6 +39,7 @@ import org.springframework.stereotype.Component;
  *   <li>{@link #delay(Duration)}: 응답 지연. 승인·취소 모두에 적용된다. (DB 커넥션 점유 실험용)</li>
  *   <li>{@link #willFailCancel()} / {@link #willTimeoutCancel()} / {@link #willFailCancelConnection()} /
  *       {@link #willAlreadyCanceled()}: 다음 취소 호출의 결과 (거절 / 결과 모름 / 연결 실패 / 이미 취소됨)</li>
+ *   <li>{@link #willIssueVirtualAccount()}: 다음 승인 호출에서 가상계좌 발급 (입금 대기, 5-4)</li>
  *   <li>{@link #willApproveWithAmount(long)}: 요청과 다른 금액으로 승인 (승인 후 보상 취소 경로 재현)</li>
  *   <li>{@link #approveCallCount()}: PG가 실제로 몇 번 호출됐는지. 멱등성 검증(3-4)의 핵심 증거</li>
  *   <li>{@link #willLookup} / {@link #willLookupNotFound()} / {@link #willTimeoutLookup()}: 다음 조회의 결과 (대사, 4-4)</li>
@@ -61,7 +65,7 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "app.pg.provider", havingValue = "fake", matchIfMissing = true)
 public class FakePaymentClient implements PaymentClient {
 
-    private enum Scenario { APPROVE, DECLINE, TIMEOUT }
+    private enum Scenario { APPROVE, ISSUE_VIRTUAL_ACCOUNT, DECLINE, TIMEOUT }
 
     private enum CancelScenario { CANCEL, DECLINE, TIMEOUT, CONNECTION_FAILED, ALREADY_CANCELED }
 
@@ -75,6 +79,7 @@ public class FakePaymentClient implements PaymentClient {
     private volatile Duration delay;
     private volatile CancelScenario cancelScenario = CancelScenario.CANCEL;
     private volatile Long approvedAmountOverride = null;
+    private volatile PgVirtualAccount issuedVirtualAccount = null;
     private volatile LookupScenario lookupScenario = LookupScenario.NOT_SET;
     private volatile PgPaymentLookup lookupResult = null;
 
@@ -140,6 +145,21 @@ public class FakePaymentClient implements PaymentClient {
         this.scenario = Scenario.APPROVE;
     }
 
+    /**
+     * 다음 승인 호출에서 가상계좌를 발급한다. (토스 승인 응답 {@code WAITING_FOR_DEPOSIT}, phase-05 5-4)
+     * 기본 계좌: 은행 {@code 20}, 계좌번호 {@code X6000000000000}, 입금 기한 지금 + 24시간, {@code secret} 있음.
+     */
+    public void willIssueVirtualAccount() {
+        willIssueVirtualAccount(new PgVirtualAccount("20", "X6000000000000",
+                LocalDateTime.now().plusHours(24).withNano(0), "fake-secret-" + UUID.randomUUID()));
+    }
+
+    /** 다음 승인 호출에서 이 계좌를 발급한다. */
+    public void willIssueVirtualAccount(PgVirtualAccount virtualAccount) {
+        this.issuedVirtualAccount = virtualAccount;
+        this.scenario = Scenario.ISSUE_VIRTUAL_ACCOUNT;
+    }
+
     public void delay(Duration delay) {
         this.delay = delay;
     }
@@ -172,6 +192,12 @@ public class FakePaymentClient implements PaymentClient {
     /** 다음 조회가 이 상태와 금액을 돌려준다. (대사 시나리오, 4-4) */
     public void willLookup(PgPaymentStatus status, long totalAmount) {
         this.lookupResult = new PgPaymentLookup(status, totalAmount);
+        this.lookupScenario = LookupScenario.FOUND;
+    }
+
+    /** 다음 조회가 이 결과(결제수단·가상계좌 포함)를 돌려준다. (5-4) */
+    public void willLookup(PgPaymentLookup result) {
+        this.lookupResult = result;
         this.lookupScenario = LookupScenario.FOUND;
     }
 
@@ -242,6 +268,7 @@ public class FakePaymentClient implements PaymentClient {
         this.delay = initialDelay;
         this.cancelScenario = CancelScenario.CANCEL;
         this.approvedAmountOverride = null;
+        this.issuedVirtualAccount = null;
         this.lookupScenario = LookupScenario.NOT_SET;
         this.lookupResult = null;
         approveCalls.set(0);
@@ -273,8 +300,14 @@ public class FakePaymentClient implements PaymentClient {
 
         Supplier<PgApproveResult> reply = switch (scenario) {
             case APPROVE -> {
-                PgApproveResult result = new PgApproveResult("fake-" + UUID.randomUUID(),
-                        approvedAmountOverride != null ? approvedAmountOverride : request.amount());
+                PgApproveResult result = PgApproveResult.done("fake-" + UUID.randomUUID(),
+                        approvedAmountOverride != null ? approvedAmountOverride : request.amount(), PaymentMethod.CARD);
+                yield () -> result;
+            }
+            case ISSUE_VIRTUAL_ACCOUNT -> {
+                PgApproveResult result = PgApproveResult.waitingForDeposit("fake-" + UUID.randomUUID(),
+                        approvedAmountOverride != null ? approvedAmountOverride : request.amount(),
+                        PaymentMethod.VIRTUAL_ACCOUNT, issuedVirtualAccount);
                 yield () -> result;
             }
             case DECLINE -> {

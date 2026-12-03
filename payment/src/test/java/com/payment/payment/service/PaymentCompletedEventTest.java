@@ -134,7 +134,7 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
 
         // when
         transactionTemplate.executeWithoutResult(status -> {
-            pessimisticStateService.complete(order.getId(), new PgApproveResult("payment-key-" + order.getId(), 3 * PRICE));
+            pessimisticStateService.complete(order.getId(), PgApproveResult.done("payment-key-" + order.getId(), 3 * PRICE, PaymentMethod.CARD));
             status.setRollbackOnly();
         });
 
@@ -202,7 +202,7 @@ class PaymentCompletedEventTest extends IntegrationTestSupport {
         Product product = saveProduct(5);
         Order order = saveOrder(product, 1);
         pessimisticStateService.startPaying(command(order));
-        PgApproveResult approveResult = new PgApproveResult("payment-key-" + order.getId(), PRICE);
+        PgApproveResult approveResult = PgApproveResult.done("payment-key-" + order.getId(), PRICE, PaymentMethod.CARD);
 
         // when
         pessimisticStateService.complete(order.getId(), approveResult);

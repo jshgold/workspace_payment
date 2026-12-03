@@ -29,6 +29,9 @@ import com.payment.payment.service.PaymentTarget;
 import com.payment.payment.service.StartPayingCommand;
 import com.payment.payment.service.StartPayingResult;
 import com.payment.payment.domain.PaymentMethod;
+import com.payment.payment.domain.PgVirtualAccount;
+
+import java.time.LocalDateTime;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -49,7 +52,7 @@ class PaymentFacadeTest {
     private static final String KEY = "key-1";
     private static final String PAYMENT_KEY = "payment-key-1";
     private static final StartPayingCommand COMMAND = new StartPayingCommand(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY, PaymentMethod.CARD);
-    private static final PgApproveResult APPROVED = new PgApproveResult(PAYMENT_KEY, AMOUNT);
+    private static final PgApproveResult APPROVED = PgApproveResult.done(PAYMENT_KEY, AMOUNT, PaymentMethod.CARD);
     private static final PaymentResponse PAID = new PaymentResponse(
             ORDER_ID, 10L, PAYMENT_KEY, AMOUNT, OrderStatus.PAID, PaymentStatus.APPROVED);
 
@@ -201,7 +204,7 @@ class PaymentFacadeTest {
         void amountMismatch() {
             // given
             startPayingProceeds();
-            given(paymentClient.approve(any())).willReturn(new PgApproveResult(PAYMENT_KEY, AMOUNT - 1));
+            given(paymentClient.approve(any())).willReturn(PgApproveResult.done(PAYMENT_KEY, AMOUNT - 1, PaymentMethod.CARD));
 
             // when // then
             assertThatThrownBy(() -> approve())
@@ -232,7 +235,7 @@ class PaymentFacadeTest {
         void compensationFails() {
             // given
             startPayingProceeds();
-            given(paymentClient.approve(any())).willReturn(new PgApproveResult(PAYMENT_KEY, AMOUNT - 1));
+            given(paymentClient.approve(any())).willReturn(PgApproveResult.done(PAYMENT_KEY, AMOUNT - 1, PaymentMethod.CARD));
             willThrow(new PaymentCancelDeclinedException("NOT_CANCELABLE_PAYMENT", "취소 할 수 없는 결제 입니다.")).given(paymentClient).cancel(anyString(), anyString(), anyString());
 
             // when // then
@@ -252,6 +255,22 @@ class PaymentFacadeTest {
 
             // when // then
             assertThatThrownBy(() -> approve()).isInstanceOf(PaymentDeclinedException.class);
+        }
+
+        @Test
+        @DisplayName("PG가 가상계좌를 발급(WAITING_FOR_DEPOSIT)하면 3단계 전까지는 PAID로 반영하지 않고 결과 모름으로 남긴다")
+        void virtualAccountIssuedIsNotPaidYet() {
+            // given
+            startPayingProceeds();
+            given(paymentClient.approve(any())).willReturn(PgApproveResult.waitingForDeposit(PAYMENT_KEY, AMOUNT,
+                    PaymentMethod.VIRTUAL_ACCOUNT,
+                    new PgVirtualAccount("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0), "secret-1")));
+
+            // when // then
+            assertThatThrownBy(() -> approve()).isInstanceOf(PaymentTimeoutException.class);
+            verify(paymentStateService, never()).complete(any(), any());
+            verify(paymentStateService).markUnknown(ORDER_ID, null, AMOUNT);
+            verify(paymentClient, never()).cancel(anyString(), anyString(), anyString());
         }
     }
 }
