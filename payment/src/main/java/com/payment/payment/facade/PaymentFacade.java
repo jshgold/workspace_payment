@@ -6,7 +6,6 @@ import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentMethod;
-import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.dto.PaymentResponse;
@@ -34,6 +33,7 @@ import org.springframework.stereotype.Service;
  * PG 결과는 "돈이 나갔는지 아는가"로 셋으로 나눈다. 이 분류를 섞지 않는다.
  * <ul>
  *   <li>성공: {@code complete} → PAID / APPROVED</li>
+ *   <li>성공(가상계좌 발급): {@code issueVirtualAccount} → WAITING_FOR_DEPOSIT / WAITING_FOR_DEPOSIT + 계좌 기록, 재고 유지 (5-4)</li>
  *   <li>명확한 실패 (거절, 요청이 PG에 닿지 않은 연동 오류): {@code fail} → FAILED / FAILED, 재고 복구</li>
  *   <li>결과 모름 (타임아웃, 5xx, 알 수 없는 예외): {@code markUnknown} → PAYMENT_UNKNOWN / UNKNOWN, 재고 유지 (대사의 몫)</li>
  * </ul>
@@ -109,16 +109,7 @@ public class PaymentFacade {
     private PaymentResponse approveWithPg(PaymentTarget target, String paymentKey) {
         PgApproveResult approveResult = requestApproval(target, paymentKey);
 
-        if (approveResult.isWaitingForDeposit()) {
-            // TODO(5-4 3단계): WAITING_FOR_DEPOSIT 전이 + 계좌 행 생성으로 바꾼다.
-            // 그 전까지는 입금 전 주문을 PAID로 반영하지 않도록 지금까지처럼 결과 모름으로 둔다.
-            log.error("가상계좌 승인 결과 반영은 아직 구현되지 않았다. 결과 모름으로 남긴다. orderId={}, pgTransactionId={}",
-                    target.orderId(), approveResult.pgTransactionId());
-            PaymentTimeoutException unknown = new PaymentTimeoutException();
-            recordUnknown(target.orderId(), null, approveResult.approvedAmount(), unknown);
-            throw unknown;
-        }
-
+        // 가상계좌도 금액이 다르면 같은 보상 취소를 한다. 입금 전이라 발급된 계좌가 취소되고 FAILED + 재고 복구가 된다.
         if (approveResult.approvedAmount() != target.amount()) {
             log.error("PG 승인 금액 불일치. orderId={}, 서버 금액={}, 승인 금액={}",
                     target.orderId(), target.amount(), approveResult.approvedAmount());
@@ -126,6 +117,9 @@ public class PaymentFacade {
             throw new BusinessException(ErrorCode.PAYMENT_AMOUNT_MISMATCH);
         }
 
+        if (approveResult.isWaitingForDeposit()) {
+            return issueVirtualAccount(target.orderId(), approveResult);
+        }
         return complete(target.orderId(), approveResult);
     }
 
@@ -156,6 +150,23 @@ public class PaymentFacade {
             log.error("PG 승인 후 결제 반영 실패. 보상 취소하지 않고 결과 모름으로 남겨 대사에 맡긴다. orderId={}, pgTransactionId={}",
                     orderId, approveResult.pgTransactionId(), e);
             recordUnknown(orderId, null, approveResult.approvedAmount(), e);
+            throw e;
+        }
+    }
+
+    /**
+     * 가상계좌 발급을 반영한다. 반영(DB)만 실패하면 complete와 같이 되돌리지 않고 결과 모름으로 남긴다.
+     * 승인 대사가 조회로 WAITING_FOR_DEPOSIT을 확인해 확정한다(4단계, 이때 {@code secret}은 NULL).
+     * {@code approved_amount}는 남기지 않는다. 가상계좌에서 이 값은 입금이 확정될 때 채우기 때문이다.
+     */
+    private PaymentResponse issueVirtualAccount(Long orderId, PgApproveResult approveResult) {
+        try {
+            return PaymentSegmentTimer.time("issueVirtualAccount",
+                    () -> paymentStateService.issueVirtualAccount(orderId, approveResult));
+        } catch (RuntimeException e) {
+            log.error("PG 가상계좌 발급 후 반영 실패. 결과 모름으로 남겨 대사에 맡긴다. orderId={}, pgTransactionId={}",
+                    orderId, approveResult.pgTransactionId(), e);
+            recordUnknown(orderId, null, null, e);
             throw e;
         }
     }

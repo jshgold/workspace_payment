@@ -456,6 +456,11 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
             }
 
             @Override
+            public PaymentResponse issueVirtualAccount(Long orderId, PgApproveResult approveResult) {
+                return delegate.issueVirtualAccount(orderId, approveResult);
+            }
+
+            @Override
             public void fail(Long orderId, ErrorCode failureCode, Long approvedAmount) {
                 delegate.fail(orderId, failureCode, approvedAmount);
             }

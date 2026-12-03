@@ -12,8 +12,12 @@ import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentCompletedEvent;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentVirtualAccount;
+import com.payment.payment.domain.PaymentVirtualAccountRepository;
 import com.payment.payment.domain.PgApproveResult;
+import com.payment.payment.domain.PgVirtualAccount;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
@@ -42,6 +46,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
     private final PaymentRepository paymentRepository;
+    private final PaymentVirtualAccountRepository virtualAccountRepository;
     private final OrderStockService orderStockService;
     private final PaymentReplayer replayer;
     private final ApplicationEventPublisher eventPublisher;
@@ -101,6 +106,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
             return PaymentResponse.of(order, payment);
         }
 
+        correctMethod(payment, approveResult);
         order.markPaid();
         payment.approve(approveResult.approvedAmount());
 
@@ -108,6 +114,26 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         eventPublisher.publishEvent(new PaymentCompletedEvent(
                 orderId, payment.getId(), payment.getPaymentKey(), payment.getAmount()));
         return PaymentResponse.of(order, payment);
+    }
+
+    @Override
+    @Transactional
+    public PaymentResponse issueVirtualAccount(Long orderId, PgApproveResult approveResult) {
+        Order order = findOrderForUpdate(orderId);
+        Payment payment = findPayment(orderId);
+        // 이미 반영된 주문(중복 반영)은 complete와 같이 예외가 아니라 정상 반환으로 걸러낸다.
+        if (order.getStatus() == OrderStatus.WAITING_FOR_DEPOSIT) {
+            return PaymentResponse.of(order, payment, virtualAccountRepository.findByPaymentId(payment.getId()).orElse(null));
+        }
+
+        // 입금 대기는 가상계좌만 될 수 있으므로, 프론트가 결제수단을 잘못 보냈으면 전이 전에 토스 응답으로 고친다.
+        correctMethod(payment, approveResult);
+        order.markWaitingForDeposit();
+        payment.markWaitingForDeposit();
+        PgVirtualAccount issued = approveResult.virtualAccount();
+        PaymentVirtualAccount virtualAccount = virtualAccountRepository.save(PaymentVirtualAccount.issue(
+                payment.getId(), issued.bankCode(), issued.accountNumber(), issued.dueDate(), issued.secret()));
+        return PaymentResponse.of(order, payment, virtualAccount);
     }
 
     /** 잠그는 순서는 startPaying과 같이 orders → product(id 오름차순)다. */
@@ -150,6 +176,15 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         });
     }
 
+
+    /** 토스 응답의 결제수단을 따른다. 요청과 달랐다면 프론트 버그이므로 결과는 그대로 처리하고 흔적만 남긴다. */
+    private void correctMethod(Payment payment, PgApproveResult approveResult) {
+        PaymentMethod requested = payment.getMethod();
+        if (payment.correctMethod(approveResult.method())) {
+            log.error("결제수단 불일치. 토스 응답을 따른다. orderId={}, 요청={}, 토스 응답={}",
+                    payment.getOrderId(), requested, approveResult.method());
+        }
+    }
 
     private Payment findPayment(Long orderId) {
         return paymentRepository.findByOrderId(orderId)

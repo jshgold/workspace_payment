@@ -7,7 +7,10 @@ import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
 import com.payment.order.domain.OrderRepository;
 import com.payment.payment.domain.Payment;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentVirtualAccount;
+import com.payment.payment.domain.PaymentVirtualAccountRepository;
 import com.payment.payment.dto.PaymentResponse;
 
 import lombok.RequiredArgsConstructor;
@@ -28,6 +31,7 @@ class PaymentReplayer {
 
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
+    private final PaymentVirtualAccountRepository virtualAccountRepository;
 
     /** 락 없이 키로 먼저 찾는다. 있으면 재전송이므로 저장된 결과로 답한다. */
     Optional<StartPayingResult> replayIfKeyExists(String idempotencyKey, Long orderId, long requestedAmount) {
@@ -64,11 +68,14 @@ class PaymentReplayer {
         return switch (payment.getStatus()) {
             case REQUESTED, UNKNOWN -> throw new BusinessException(ErrorCode.PAYMENT_IN_PROGRESS);
             case FAILED -> throw new BusinessException(ErrorCode.valueOf(payment.getFailureCode()));
-            // 입금 대기도 PG가 처리를 끝낸 결과(계좌 발급)라 저장된 결과로 답한다. 계좌 정보 응답은 승인 반영 단계에서 붙인다.
+            // 입금 대기도 PG가 처리를 끝낸 결과(계좌 발급)라 저장된 결과로 답한다. 첫 응답과 같은 계좌를 담는다.
             case WAITING_FOR_DEPOSIT, APPROVED, CANCELED -> {
                 Order order = orderRepository.findById(orderId)
                         .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
-                yield new StartPayingResult.Replayed(PaymentResponse.of(order, payment));
+                PaymentVirtualAccount virtualAccount = payment.getMethod() == PaymentMethod.VIRTUAL_ACCOUNT
+                        ? virtualAccountRepository.findByPaymentId(payment.getId()).orElse(null)
+                        : null;
+                yield new StartPayingResult.Replayed(PaymentResponse.of(order, payment, virtualAccount));
             }
         };
     }

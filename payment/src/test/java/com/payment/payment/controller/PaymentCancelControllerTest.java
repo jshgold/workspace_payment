@@ -50,7 +50,7 @@ class PaymentCancelControllerTest {
     void cancelSuccess() throws Exception {
         // given
         given(paymentCancelFacade.cancel(1L, KEY, "단순 변심"))
-                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.CANCELED, PaymentStatus.CANCELED));
+                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.CANCELED, PaymentStatus.CANCELED, null));
 
         // when // then
         mockMvc.perform(post(URL).header("Idempotency-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(BODY))

@@ -24,6 +24,7 @@ import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.dto.PaymentResponse;
+import com.payment.payment.dto.VirtualAccountResponse;
 import com.payment.payment.service.PaymentStateService;
 import com.payment.payment.service.PaymentTarget;
 import com.payment.payment.service.StartPayingCommand;
@@ -54,7 +55,10 @@ class PaymentFacadeTest {
     private static final StartPayingCommand COMMAND = new StartPayingCommand(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY, PaymentMethod.CARD);
     private static final PgApproveResult APPROVED = PgApproveResult.done(PAYMENT_KEY, AMOUNT, PaymentMethod.CARD);
     private static final PaymentResponse PAID = new PaymentResponse(
-            ORDER_ID, 10L, PAYMENT_KEY, AMOUNT, OrderStatus.PAID, PaymentStatus.APPROVED);
+            ORDER_ID, 10L, PAYMENT_KEY, AMOUNT, OrderStatus.PAID, PaymentStatus.APPROVED, null);
+    private static final PaymentResponse WAITING = new PaymentResponse(
+            ORDER_ID, 10L, PAYMENT_KEY, AMOUNT, OrderStatus.WAITING_FOR_DEPOSIT, PaymentStatus.WAITING_FOR_DEPOSIT,
+            new VirtualAccountResponse("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0)));
 
     @Mock
     PaymentStateService paymentStateService;
@@ -258,19 +262,58 @@ class PaymentFacadeTest {
         }
 
         @Test
-        @DisplayName("PG가 가상계좌를 발급(WAITING_FOR_DEPOSIT)하면 3단계 전까지는 PAID로 반영하지 않고 결과 모름으로 남긴다")
-        void virtualAccountIssuedIsNotPaidYet() {
+        @DisplayName("PG가 가상계좌를 발급(WAITING_FOR_DEPOSIT)하면 입금 대기로 반영하고 PAID 반영·보상 취소는 하지 않는다")
+        void virtualAccountIssued() {
             // given
             startPayingProceeds();
-            given(paymentClient.approve(any())).willReturn(PgApproveResult.waitingForDeposit(PAYMENT_KEY, AMOUNT,
-                    PaymentMethod.VIRTUAL_ACCOUNT,
-                    new PgVirtualAccount("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0), "secret-1")));
+            PgApproveResult issued = virtualAccountIssued(AMOUNT);
+            given(paymentClient.approve(any())).willReturn(issued);
+            given(paymentStateService.issueVirtualAccount(ORDER_ID, issued)).willReturn(WAITING);
+
+            // when
+            PaymentResponse response = approve();
+
+            // then
+            assertThat(response).isEqualTo(WAITING);
+            verify(paymentStateService, never()).complete(any(), any());
+            verify(paymentStateService, never()).markUnknown(any(), any(), any());
+            verify(paymentClient, never()).cancel(anyString(), anyString(), anyString());
+        }
+
+        @Test
+        @DisplayName("발급된 가상계좌의 금액이 서버 금액과 다르면 입금 대기로 반영하지 않고 보상 취소 후 실패로 확정한다")
+        void virtualAccountAmountMismatch() {
+            // given
+            startPayingProceeds();
+            given(paymentClient.approve(any())).willReturn(virtualAccountIssued(AMOUNT - 1));
 
             // when // then
-            assertThatThrownBy(() -> approve()).isInstanceOf(PaymentTimeoutException.class);
-            verify(paymentStateService, never()).complete(any(), any());
-            verify(paymentStateService).markUnknown(ORDER_ID, null, AMOUNT);
+            assertThatThrownBy(() -> approve())
+                    .isInstanceOfSatisfying(BusinessException.class,
+                            e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_AMOUNT_MISMATCH));
+            verify(paymentClient).cancel(eq(PAYMENT_KEY), anyString(), anyString());
+            verify(paymentStateService).fail(ORDER_ID, ErrorCode.PAYMENT_AMOUNT_MISMATCH, AMOUNT - 1);
+            verify(paymentStateService, never()).issueVirtualAccount(any(), any());
+        }
+
+        @Test
+        @DisplayName("가상계좌 발급 후 반영(DB)만 실패하면 보상 취소하지 않고 사유·승인 금액 없이 결과 모름으로 남긴다")
+        void virtualAccountIssueFails() {
+            // given
+            startPayingProceeds();
+            PgApproveResult issued = virtualAccountIssued(AMOUNT);
+            given(paymentClient.approve(any())).willReturn(issued);
+            willThrow(new IllegalStateException("DB 오류")).given(paymentStateService).issueVirtualAccount(ORDER_ID, issued);
+
+            // when // then
+            assertThatThrownBy(() -> approve()).isInstanceOf(IllegalStateException.class);
+            verify(paymentStateService).markUnknown(ORDER_ID, null, null);
             verify(paymentClient, never()).cancel(anyString(), anyString(), anyString());
+        }
+
+        private PgApproveResult virtualAccountIssued(long approvedAmount) {
+            return PgApproveResult.waitingForDeposit(PAYMENT_KEY, approvedAmount, PaymentMethod.VIRTUAL_ACCOUNT,
+                    new PgVirtualAccount("20", "X6000000000000", LocalDateTime.of(2026, 12, 5, 10, 0), "secret-1"));
         }
     }
 }

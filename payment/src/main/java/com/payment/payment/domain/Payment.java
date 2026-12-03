@@ -167,6 +167,25 @@ public class Payment {
     }
 
     /**
+     * 토스 응답의 결제수단이 저장한 값과 다르면 응답을 따른다. (intent 7절 "{@code payment.method}를 아는 시점")
+     * 요청의 결제수단은 프론트가 보낸 값이고(예: 고정값 {@code CARD}가 남은 버그), 실제로 처리된 결제수단은 토스가 안다.
+     * 결과가 확정되기 전(승인 반영, 승인 대사)에만 부른다.
+     *
+     * @param actual 토스 응답의 결제수단. null이면 바꾸지 않는다
+     * @return 바꿨으면 true (호출하는 쪽이 {@code log.error}를 남긴다)
+     */
+    public boolean correctMethod(PaymentMethod actual) {
+        if (actual == null || actual == this.method) {
+            return false;
+        }
+        if (!isAwaitingReconciliation()) {
+            throw new IllegalStateException("결과가 확정된 결제의 결제수단은 바꿀 수 없습니다. 현재 상태: " + this.status);
+        }
+        this.method = actual;
+        return true;
+    }
+
+    /**
      * 가상계좌가 발급됐다. 돈은 아직 들어오지 않았다. {@code REQUESTED → WAITING_FOR_DEPOSIT} (5-4)
      * 승인 금액({@code approved_amount})은 입금이 확정될 때 남긴다.
      */
@@ -259,8 +278,7 @@ public class Payment {
     }
 
     /**
-     * 입금 대기는 가상계좌에만 있다. 토스 응답의 결제수단이 저장된 값과 다르면 응답을 따라 먼저 고친 뒤 부른다.
-     * (그 보정은 승인 반영 단계에서 만든다)
+     * 입금 대기는 가상계좌에만 있다. 토스 응답의 결제수단이 저장된 값과 다르면 {@link #correctMethod}로 먼저 고친 뒤 부른다.
      */
     private void assertVirtualAccount() {
         if (this.method != PaymentMethod.VIRTUAL_ACCOUNT) {
