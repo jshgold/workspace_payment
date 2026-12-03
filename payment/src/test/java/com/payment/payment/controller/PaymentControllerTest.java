@@ -17,6 +17,7 @@ import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.payment.facade.PaymentFacade;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -33,7 +34,7 @@ class PaymentControllerTest {
 
     private static final String URL = "/api/orders/1/payments/approve";
     private static final String BODY = """
-            {"amount": 20000, "paymentKey": "payment-key-1"}
+            {"amount": 20000, "paymentKey": "payment-key-1", "method": "CARD"}
             """;
 
     @Autowired
@@ -46,7 +47,7 @@ class PaymentControllerTest {
     @DisplayName("올바른 요청이면 200과 결제 결과를 응답하고 헤더의 키와 본문의 금액을 Facade에 넘긴다")
     void approveSuccess() throws Exception {
         // given
-        given(paymentFacade.approve(1L, "key-1", 20_000L, "payment-key-1"))
+        given(paymentFacade.approve(1L, "key-1", 20_000L, "payment-key-1", PaymentMethod.CARD))
                 .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.PAID, PaymentStatus.APPROVED));
 
         // when // then
@@ -67,7 +68,7 @@ class PaymentControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(BODY))
                 .andExpect(status().isBadRequest());
-        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString());
+        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 
     @Test
@@ -84,7 +85,7 @@ class PaymentControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(BODY))
                 .andExpect(status().isBadRequest());
-        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString());
+        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 
     @Test
@@ -103,7 +104,7 @@ class PaymentControllerTest {
                                 {"amount": 0}
                                 """))
                 .andExpect(status().isBadRequest());
-        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString());
+        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 
     @Test
@@ -126,14 +127,55 @@ class PaymentControllerTest {
                             .content(body))
                     .andExpect(status().isBadRequest());
         }
-        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString());
+        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("결제수단(method)이 없거나 CARD·VIRTUAL_ACCOUNT가 아니면 400이고 Facade를 호출하지 않는다")
+    void invalidMethod() throws Exception {
+        // given
+        String missing = """
+                {"amount": 20000, "paymentKey": "payment-key-1"}
+                """;
+        String unknown = """
+                {"amount": 20000, "paymentKey": "payment-key-1", "method": "PHONE"}
+                """;
+
+        // when // then
+        for (String body : new String[] {missing, unknown}) {
+            mockMvc.perform(post(URL)
+                            .header("Idempotency-Key", "key-1")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isBadRequest());
+        }
+        verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("가상계좌 결제 요청이면 method=VIRTUAL_ACCOUNT를 Facade에 그대로 넘긴다")
+    void passesVirtualAccountMethod() throws Exception {
+        // given
+        given(paymentFacade.approve(1L, "key-1", 20_000L, "payment-key-1", PaymentMethod.VIRTUAL_ACCOUNT))
+                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L,
+                        OrderStatus.WAITING_FOR_DEPOSIT, PaymentStatus.WAITING_FOR_DEPOSIT));
+
+        // when // then
+        mockMvc.perform(post(URL)
+                        .header("Idempotency-Key", "key-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"amount": 20000, "paymentKey": "payment-key-1", "method": "VIRTUAL_ACCOUNT"}
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orderStatus").value("WAITING_FOR_DEPOSIT"));
     }
 
     @Test
     @DisplayName("같은 키의 첫 요청이 처리 중이면 409와 PAYMENT_IN_PROGRESS 코드를 응답한다")
     void inProgress() throws Exception {
         // given
-        given(paymentFacade.approve(any(), any(), anyLong(), any()))
+        given(paymentFacade.approve(any(), any(), anyLong(), any(), any()))
                 .willThrow(new BusinessException(ErrorCode.PAYMENT_IN_PROGRESS));
 
         // when // then

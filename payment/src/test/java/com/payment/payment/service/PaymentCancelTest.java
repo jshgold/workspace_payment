@@ -37,6 +37,7 @@ import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.product.domain.ProductStatus;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -570,7 +571,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
         Order order = saveOrder(product, 2);
         switch (status) {
             case PAYING -> approveStateService.startPaying(new StartPayingCommand(
-                    order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId()));
+                    order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), PaymentMethod.CARD));
             case PAYMENT_UNKNOWN -> {
                 fakePaymentClient.willTimeout();
                 catchThrowable(() -> approve(order));
@@ -602,7 +603,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
     /** 주문마다 다른 멱등키와 paymentKey로 결제한다. (실제로도 결제창 인증마다 paymentKey가 다르다) */
     private PaymentResponse approve(Order order) {
         return approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId());
+                "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     /** 모든 스레드를 동시에 출발시켜, 실패한 작업의 예외만 모아 돌려준다. */

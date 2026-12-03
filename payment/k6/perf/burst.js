@@ -153,7 +153,7 @@ export function setup() {
 export default function (data) {
     const order = data.orders[__VU - 1];
     const res = http.post(`${BASE_URL}/api/orders/${order.id}/payments/approve`,
-        JSON.stringify({ amount: order.amount, paymentKey: `perf-pk-${order.id}` }),
+        JSON.stringify({ amount: order.amount, paymentKey: `perf-pk-${order.id}`, method: 'CARD' }),
         { headers: { ...JSON_HEADERS, 'Idempotency-Key': `perf-${order.id}-${Date.now()}` } });
 
     approveLatency.add(res.timings.duration);

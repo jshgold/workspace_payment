@@ -36,6 +36,7 @@ import com.payment.payment.service.StartPayingCommand;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -743,7 +744,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     private Order payingOrder(Product product) {
         Order order = saveOrder(product);
         approveStateService.startPaying(new StartPayingCommand(
-                order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId()));
+                order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), PaymentMethod.CARD));
         return order;
     }
 
@@ -777,7 +778,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
 
     private void approve(Order order) {
         approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId());
+                "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     /**

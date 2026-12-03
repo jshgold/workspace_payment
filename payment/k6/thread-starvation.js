@@ -85,7 +85,7 @@ export function pay(data) {
     const order = data.orders[exec.scenario.iterationInTest];
     const start = Date.now();
     const res = http.post(`${BASE_URL}/api/orders/${order.id}/payments/approve`,
-        JSON.stringify({ amount: order.amount, paymentKey: `k6-payment-key-${order.id}` }),
+        JSON.stringify({ amount: order.amount, paymentKey: `k6-payment-key-${order.id}`, method: 'CARD' }),
         {
             headers: { ...JSON_HEADERS, 'Idempotency-Key': `k6-${order.id}-${start}` },
             tags: { kind: 'pay', start_ms: String(start) },

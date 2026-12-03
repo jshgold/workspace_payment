@@ -11,6 +11,12 @@ public enum PaymentStatus {
     /** 승인 결과 모름. 대사로 확정한다. */
     UNKNOWN,
 
+    /**
+     * 가상계좌 발급됨, 입금 대기. 돈은 아직 들어오지 않았다. (phase-05 5-4)
+     * {@code APPROVED}는 "돈이 들어왔다"는 뜻이라 입금 전에는 쓰지 않는다.
+     */
+    WAITING_FOR_DEPOSIT,
+
     APPROVED,
 
     /** 실패 확정. {@code failure_code}에 사유({@code ErrorCode} 이름)를 남긴다. */

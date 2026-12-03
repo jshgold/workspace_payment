@@ -31,6 +31,7 @@ import com.payment.payment.service.PessimisticLockPaymentStateService;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterEach;
@@ -137,7 +138,7 @@ class ReconciliationConcurrencyTest extends IntegrationTestSupport {
                     while ((order = approveQueue.pollFirst()) != null) {
                         try {
                             approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                                    "payment-key-" + order.getId());
+                                    "payment-key-" + order.getId(), PaymentMethod.CARD);
                         } catch (Throwable e) {
                             approveErrors.add(e);
                         }
@@ -188,7 +189,7 @@ class ReconciliationConcurrencyTest extends IntegrationTestSupport {
         Order order = orderRepository.save(Order.create(100L, List.of(new OrderLine(product, QUANTITY))));
         fakePaymentClient.willTimeout();
         catchThrowable(() -> approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId()));
+                "payment-key-" + order.getId(), PaymentMethod.CARD));
         jdbcTemplate.update("UPDATE orders SET updated_at = ? WHERE id = ?",
                 LocalDateTime.now().minusMinutes(6), order.getId());
         fakePaymentClient.reset();

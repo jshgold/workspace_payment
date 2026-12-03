@@ -86,7 +86,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         order.getItems().forEach(item -> products.get(item.getProductId()).decreaseStock(item.getQuantity()));
         order.startPaying();
         paymentRepository.save(Payment.request(
-                order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice()));
+                order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice(), command.method()));
         return new StartPayingResult.Proceed(
                 new PaymentTarget(order.getId(), order.getOrderNo(), order.getTotalPrice()));
     }
@@ -130,7 +130,8 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
     private StartPayingResult rejectBeforePaying(Order order, StartPayingCommand command, ErrorCode reason) {
         order.rejectBeforePaying();
         paymentRepository.save(Payment.rejected(
-                order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice(), reason));
+                order.getId(), command.idempotencyKey(), command.paymentKey(), order.getTotalPrice(), command.method(),
+                reason));
         return new StartPayingResult.Rejected(reason);
     }
 

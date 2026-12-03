@@ -23,6 +23,7 @@ import com.payment.payment.domain.PaymentRepository;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterEach;
@@ -162,7 +163,7 @@ class PessimisticLockStockPrecheckTest extends IntegrationTestSupport {
     }
 
     private StartPayingCommand command(Order order) {
-        return new StartPayingCommand(order.getId(), "key-" + order.getId(), PRICE * QUANTITY, "payment-key-" + order.getId());
+        return new StartPayingCommand(order.getId(), "key-" + order.getId(), PRICE * QUANTITY, "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     private void lockProductRow(Connection connection, Long productId) throws Exception {

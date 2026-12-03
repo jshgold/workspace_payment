@@ -32,6 +32,7 @@ import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.product.domain.ProductStatus;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -328,7 +329,7 @@ class MultiItemOrderPaymentTest extends IntegrationTestSupport {
 
     private PaymentResponse approve(Order order) {
         return approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId());
+                "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     /** 시각은 JVM 기준으로 넣는다. (엔티티의 @UpdateTimestamp와 같은 시계) */

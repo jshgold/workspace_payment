@@ -28,6 +28,7 @@ import com.payment.payment.service.PaymentStateService;
 import com.payment.payment.service.PaymentTarget;
 import com.payment.payment.service.StartPayingCommand;
 import com.payment.payment.service.StartPayingResult;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -47,7 +48,7 @@ class PaymentFacadeTest {
     private static final long AMOUNT = 20_000L;
     private static final String KEY = "key-1";
     private static final String PAYMENT_KEY = "payment-key-1";
-    private static final StartPayingCommand COMMAND = new StartPayingCommand(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY);
+    private static final StartPayingCommand COMMAND = new StartPayingCommand(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY, PaymentMethod.CARD);
     private static final PgApproveResult APPROVED = new PgApproveResult(PAYMENT_KEY, AMOUNT);
     private static final PaymentResponse PAID = new PaymentResponse(
             ORDER_ID, 10L, PAYMENT_KEY, AMOUNT, OrderStatus.PAID, PaymentStatus.APPROVED);
@@ -59,7 +60,7 @@ class PaymentFacadeTest {
     PaymentClient paymentClient;
 
     private PaymentResponse approve() {
-        return new PaymentFacade(paymentStateService, paymentClient).approve(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY);
+        return new PaymentFacade(paymentStateService, paymentClient).approve(ORDER_ID, KEY, AMOUNT, PAYMENT_KEY, PaymentMethod.CARD);
     }
 
     @Nested

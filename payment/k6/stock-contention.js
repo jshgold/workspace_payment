@@ -88,7 +88,7 @@ export function setup() {
 export default function (data) {
     const order = data.orders[SEQUENTIAL ? __ITER : __VU - 1];
     const res = http.post(`${BASE_URL}/api/orders/${order.id}/payments/approve`,
-        JSON.stringify({ amount: order.amount, paymentKey: `k6-payment-key-${order.id}` }),
+        JSON.stringify({ amount: order.amount, paymentKey: `k6-payment-key-${order.id}`, method: 'CARD' }),
         { headers: { ...JSON_HEADERS, 'Idempotency-Key': `k6-${order.id}-${Date.now()}` } });
 
     if (res.status === 200) {

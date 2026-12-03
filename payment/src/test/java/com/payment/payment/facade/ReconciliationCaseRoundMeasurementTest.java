@@ -29,6 +29,7 @@ import com.payment.payment.service.StartPayingCommand;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.AfterAll;
@@ -250,7 +251,7 @@ class ReconciliationCaseRoundMeasurementTest extends IntegrationTestSupport {
                     catchThrowable(() -> approve(order));
                 }
                 case AGED_PAYING -> approveStateService.startPaying(new StartPayingCommand(
-                        order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId()));
+                        order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), PaymentMethod.CARD));
                 case COMPENSATION_FAILED_MISMATCH, COMPENSATION_FAILED_SAME -> {
                     fakePaymentClient.willApproveWithAmount(WRONG_AMOUNT);
                     fakePaymentClient.willTimeoutCancel();
@@ -280,7 +281,7 @@ class ReconciliationCaseRoundMeasurementTest extends IntegrationTestSupport {
     }
 
     private void approve(Order order) {
-        approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId());
+        approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     private int stock() {

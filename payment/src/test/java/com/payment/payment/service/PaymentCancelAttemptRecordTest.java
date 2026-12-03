@@ -19,6 +19,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -142,7 +143,7 @@ class PaymentCancelAttemptRecordTest extends IntegrationTestSupport {
 
     private void approve(Order order) {
         approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId());
+                "payment-key-" + order.getId(), PaymentMethod.CARD);
     }
 
     private Product saveProduct(int stock) {

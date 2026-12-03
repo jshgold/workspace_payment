@@ -14,6 +14,12 @@ public enum OrderStatus {
     /** 결제 결과 모름. 타임아웃·5xx·보상 취소 실패로 응답을 놓쳐 대사를 기다린다. 재고는 쥐고 있다. */
     PAYMENT_UNKNOWN,
 
+    /**
+     * 입금 대기. 가상계좌가 발급됐고 고객 입금을 기다린다. 결과를 모르는 것이 아니라 아직 결과가 없는 것이다.
+     * 재고를 쥐고 있다. 입금 대사가 입금 확정(PAID) 또는 기한 만료(FAILED)로 끝낸다. (phase-05 5-4)
+     */
+    WAITING_FOR_DEPOSIT,
+
     PAID,
 
     /** 결제 실패로 종료. 돈이 나가지 않았음이 확정됐다. 다시 결제하려면 새 주문을 만든다. (최종 상태) */
@@ -36,8 +42,11 @@ public enum OrderStatus {
 
     CANCELED;
 
-    /** 결제가 진행 중이거나 이미 끝나서, 같은 주문의 새 결제 요청에 "처리 중"으로 답해야 하는 상태 */
+    /**
+     * 결제가 진행 중이거나 이미 끝나서, 같은 주문의 새 결제 요청에 "처리 중"으로 답해야 하는 상태.
+     * 입금 대기도 결제가 진행 중인 것이다(계좌가 발급돼 고객이 입금할 수 있다).
+     */
     public boolean isPaymentInProgressOrDone() {
-        return this == PAYING || this == PAYMENT_UNKNOWN || this == PAID;
+        return this == PAYING || this == PAYMENT_UNKNOWN || this == WAITING_FOR_DEPOSIT || this == PAID;
     }
 }

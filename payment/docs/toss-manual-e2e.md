@@ -110,7 +110,7 @@ curl -s -X POST http://localhost:8080/api/orders \
 curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID}/payments/approve \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: e2e-approve-1" \
-  -d '{"amount":1000,"paymentKey":"{PAYMENT_KEY}"}'
+  -d '{"amount":1000,"paymentKey":"{PAYMENT_KEY}","method":"CARD"}'
 ```
 - 기대 응답: 200, `orderStatus=PAID`, `paymentStatus=APPROVED`, `amount=1000`
 - 기대 DB: 주문 `PAID`, Payment `APPROVED`, `approved_amount=1000`, `failure_code` 없음, 재고 **4**
@@ -217,7 +217,7 @@ E1-2와 같다. 기록: `ORDER_ID_2`, `ORDER_NO_2`. 재고는 시작 시점 값�
 curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_2}/payments/approve \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: e2e-approve-2" \
-  -d '{"amount":1000,"paymentKey":"{PAYMENT_KEY_2}"}'
+  -d '{"amount":1000,"paymentKey":"{PAYMENT_KEY_2}","method":"CARD"}'
 ```
 - 기대 응답: 4xx 거절 (`PaymentDeclinedException` 응답)
 - 기대 DB: 주문 `FAILED`, Payment `FAILED` + `failure_code`, 재고는 시작 값 그대로 (차감했다가 복구)

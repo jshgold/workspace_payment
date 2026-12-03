@@ -40,6 +40,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
+import com.payment.payment.domain.PaymentMethod;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -418,7 +419,7 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     private PaymentResponse approve(PaymentFacade facade, Order order, String paymentKey) {
-        return facade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), paymentKey);
+        return facade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(), paymentKey, PaymentMethod.CARD);
     }
 
     /** 승인만 바꾸고 취소·조회는 가짜 PG에 넘기는 클라이언트. 가짜 PG에 없는 장애(연결 실패, 응답 대기)를 만든다. */
@@ -475,7 +476,7 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     private StartPayingCommand command(Order order, String idempotencyKey, String paymentKey) {
-        return new StartPayingCommand(order.getId(), idempotencyKey, order.getTotalPrice(), paymentKey);
+        return new StartPayingCommand(order.getId(), idempotencyKey, order.getTotalPrice(), paymentKey, PaymentMethod.CARD);
     }
 
     private Payment assertPayment(Order order, PaymentStatus status, ErrorCode failureCode) {

@@ -34,6 +34,6 @@ public class PaymentController {
             String idempotencyKey,
             @Valid @RequestBody ApprovePaymentRequest request) {
         return ResponseEntity.ok(
-                paymentFacade.approve(orderId, idempotencyKey, request.amount(), request.paymentKey()));
+                paymentFacade.approve(orderId, idempotencyKey, request.amount(), request.paymentKey(), request.method()));
     }
 }

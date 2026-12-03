@@ -212,7 +212,7 @@ export default function (data) {
 
     const orderId = orderRes.json('id');
     const res = http.post(`${BASE_URL}/api/orders/${orderId}/payments/approve`,
-        JSON.stringify({ amount: orderRes.json('totalPrice'), paymentKey: `perf-pk-${orderId}` }),
+        JSON.stringify({ amount: orderRes.json('totalPrice'), paymentKey: `perf-pk-${orderId}`, method: 'CARD' }),
         { headers: { ...JSON_HEADERS, 'Idempotency-Key': `perf-${orderId}-${Date.now()}` }, tags: { ...tags, name: 'approve' } });
     approveLatency.add(res.timings.duration, tags);
     if (res.status === 200) {
