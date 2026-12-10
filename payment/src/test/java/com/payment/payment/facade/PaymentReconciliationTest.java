@@ -37,6 +37,9 @@ import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
 import com.payment.support.IntegrationTestSupport;
 import com.payment.payment.domain.PaymentMethod;
+import com.payment.payment.domain.PaymentVirtualAccount;
+import com.payment.payment.domain.PaymentVirtualAccountRepository;
+import com.payment.payment.domain.PgVirtualAccount;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -96,6 +99,9 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private PaymentVirtualAccountRepository virtualAccountRepository;
+
     private PaymentFacade approveFacade;
     private PaymentCancelFacade cancelFacade;
 
@@ -109,6 +115,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         jdbcTemplate.execute("DELETE FROM payment_cancel");
+        jdbcTemplate.execute("DELETE FROM payment_virtual_account");
         paymentRepository.deleteAllInBatch();
         jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
@@ -344,8 +351,8 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
         }
 
         @ParameterizedTest(name = "R11 — PG 조회 {0}")
-        @EnumSource(value = PgPaymentStatus.class, names = {"WAITING_FOR_DEPOSIT", "PARTIAL_CANCELED"})
-        @DisplayName("R11 — PAYMENT_UNKNOWN 6분 경과, PG 조회 WAITING_FOR_DEPOSIT / PARTIAL_CANCELED(이 서비스에서 생길 수 없음) → 회차는 예외 없이 끝나고 아무것도 바꾸지 않음 (주문 PAYMENT_UNKNOWN, 결제 UNKNOWN, 재고 3)")
+        @EnumSource(value = PgPaymentStatus.class, names = {"PARTIAL_CANCELED"})
+        @DisplayName("R11 — PAYMENT_UNKNOWN 6분 경과, PG 조회 PARTIAL_CANCELED(부분 취소가 없어 생길 수 없음) → 회차는 예외 없이 끝나고 아무것도 바꾸지 않음 (주문 PAYMENT_UNKNOWN, 결제 UNKNOWN, 재고 3). WAITING_FOR_DEPOSIT은 5-4부터 VA1~VA5")
         void unexpectedLookupStatusChangesNothing(PgPaymentStatus lookupStatus) {
             // given
             Product product = saveProduct();
@@ -483,6 +490,121 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
             assertThat(orders.stream().filter(o -> orderStatus(o) == OrderStatus.PAYMENT_UNKNOWN).count())
                     .as("일시 실패 건은 바꾸지 않고 다음 회차로 넘긴다").isEqualTo(4);
             assertThat(stock(product)).as("PAID·결과 모름 모두 재고를 쥔다").isZero();
+        }
+    }
+
+    @Nested
+    @DisplayName("승인 대사 — 가상계좌 발급 (phase-05 5-4)")
+    class ReconcileVirtualAccountIssue {
+
+        @Test
+        @DisplayName("VA1 — 상품 1 × 재고 5, 수량 2, 가상계좌 승인 타임아웃으로 PAYMENT_UNKNOWN 6분 경과, PG 조회 WAITING_FOR_DEPOSIT 20,000원 + 계좌 → 주문·결제 WAITING_FOR_DEPOSIT, 계좌 행 1개(은행·계좌번호·기한은 조회 값, secret NULL), 재고 3 유지, 승인·취소 재요청 없음")
+        void unknownVirtualAccountBecomesWaitingForDeposit() {
+            // given
+            Product product = saveProduct();
+            Order order = paymentUnknownOrder(product, PaymentMethod.VIRTUAL_ACCOUNT);
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcilePayments();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment.getFailureCode()).isNull();
+            assertThat(payment.getApprovedAmount()).as("가상계좌의 승인 금액은 입금 확정 때 채운다").isNull();
+            PaymentVirtualAccount account = virtualAccount(payment);
+            assertThat(account.getBankCode()).isEqualTo(LOOKUP_ACCOUNT.bankCode());
+            assertThat(account.getAccountNumber()).isEqualTo(LOOKUP_ACCOUNT.accountNumber());
+            assertThat(account.getDueDate()).isEqualTo(LOOKUP_ACCOUNT.dueDate());
+            assertThat(account.getSecret()).as("secret은 승인 응답에만 있다").isNull();
+            assertThat(stock(product)).as("입금 대기 동안 재고를 쥔다").isEqualTo(3);
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(fakePaymentClient.approveCallCount()).isZero();
+            assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("VA2 — 서버 중단 추정: 가상계좌 PAYING 6분 경과(결제 REQUESTED), PG 조회 WAITING_FOR_DEPOSIT 20,000원 + 계좌 → 주문·결제 WAITING_FOR_DEPOSIT, 계좌 행 생성(secret NULL), 재고 3")
+        void agedPayingVirtualAccountBecomesWaitingForDeposit() {
+            // given
+            Product product = saveProduct();
+            Order order = payingOrder(product, PaymentMethod.VIRTUAL_ACCOUNT);
+            age(order, AGED_MINUTES);
+            fakePaymentClient.reset();
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+
+            // when
+            reconciliationFacade.reconcilePayments();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(virtualAccount(payment(order)).getSecret()).isNull();
+            assertThat(stock(product)).isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("VA3 — 요청 결제수단 CARD로 PAYMENT_UNKNOWN 6분 경과, PG 조회 WAITING_FOR_DEPOSIT + 결제수단 가상계좌 → 결제수단을 VIRTUAL_ACCOUNT로 고치고 주문·결제 WAITING_FOR_DEPOSIT, 계좌 행 생성")
+        void methodIsCorrectedByLookup() {
+            // given
+            Product product = saveProduct();
+            Order order = paymentUnknownOrder(product, PaymentMethod.CARD);
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+
+            // when
+            reconciliationFacade.reconcilePayments();
+
+            // then
+            Payment payment = payment(order);
+            assertThat(payment.getMethod()).as("실제로 처리된 결제수단은 토스가 안다").isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(virtualAccountCount(payment)).isEqualTo(1);
+        }
+
+        @Test
+        @DisplayName("VA4 — 가상계좌 PAYMENT_UNKNOWN 6분 경과, PG 조회 WAITING_FOR_DEPOSIT인데 계좌 정보 없음 → 바꾸지 않음(주문 PAYMENT_UNKNOWN, 결제 UNKNOWN, 계좌 행 없음, 재고 3), 건너뜀 1·PG 실패 0")
+        void incompleteAccountChangesNothing() {
+            // given
+            Product product = saveProduct();
+            Order order = paymentUnknownOrder(product, PaymentMethod.VIRTUAL_ACCOUNT);
+            fakePaymentClient.willLookup(new PgPaymentLookup(
+                    PgPaymentStatus.WAITING_FOR_DEPOSIT, SERVER_AMOUNT, PaymentMethod.VIRTUAL_ACCOUNT, null));
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcilePayments();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYMENT_UNKNOWN);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.UNKNOWN);
+            assertThat(virtualAccountCount(payment)).isZero();
+            assertThat(stock(product)).isEqualTo(3);
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.pgFailures()).as("다시 조회해도 같은 응답이라 회차를 멈추게 하지 않는다").isZero();
+        }
+
+        @Test
+        @DisplayName("VA5 — VA1 뒤 같은 대사를 한 번 더 돌림 → WAITING_FOR_DEPOSIT은 승인 대사 대상이 아니라 PG 조회 0번, 계좌 행 1개 그대로")
+        void secondRoundDoesNotTouchWaitingForDeposit() {
+            // given
+            Product product = saveProduct();
+            Order order = paymentUnknownOrder(product, PaymentMethod.VIRTUAL_ACCOUNT);
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+            reconciliationFacade.reconcilePayments();
+            age(order, AGED_MINUTES);
+            fakePaymentClient.reset();
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcilePayments();
+
+            // then
+            assertThat(result.targets()).isZero();
+            assertThat(fakePaymentClient.lookupCallCount()).isZero();
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(virtualAccountCount(payment(order))).isEqualTo(1);
         }
     }
 
@@ -732,9 +854,13 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
 
     /** 승인 타임아웃 → PAYMENT_UNKNOWN / UNKNOWN, 재고 3 */
     private Order paymentUnknownOrder(Product product) {
+        return paymentUnknownOrder(product, PaymentMethod.CARD);
+    }
+
+    private Order paymentUnknownOrder(Product product, PaymentMethod method) {
         Order order = saveOrder(product);
         fakePaymentClient.willTimeout();
-        catchThrowable(() -> approve(order));
+        catchThrowable(() -> approve(order, method));
         age(order, AGED_MINUTES);
         fakePaymentClient.reset();
         return order;
@@ -742,9 +868,13 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
 
     /** 결제 시작만 커밋되고 PG 호출 결과가 기록되지 않음(서버 중단) → PAYING / REQUESTED, 재고 차감 */
     private Order payingOrder(Product product) {
+        return payingOrder(product, PaymentMethod.CARD);
+    }
+
+    private Order payingOrder(Product product, PaymentMethod method) {
         Order order = saveOrder(product);
         approveStateService.startPaying(new StartPayingCommand(
-                order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), PaymentMethod.CARD));
+                order.getId(), "key-" + order.getId(), order.getTotalPrice(), "payment-key-" + order.getId(), method));
         return order;
     }
 
@@ -777,8 +907,29 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     }
 
     private void approve(Order order) {
+        approve(order, PaymentMethod.CARD);
+    }
+
+    private void approve(Order order, PaymentMethod method) {
         approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
-                "payment-key-" + order.getId(), PaymentMethod.CARD);
+                "payment-key-" + order.getId(), method);
+    }
+
+    /** 조회 응답의 가상계좌. 결제 조회에는 secret이 없다. */
+    private static final PgVirtualAccount LOOKUP_ACCOUNT =
+            new PgVirtualAccount("88", "X1234567890", LocalDateTime.of(2026, 12, 11, 23, 59, 59), null);
+
+    private PgPaymentLookup issuedLookup(PaymentMethod method) {
+        return new PgPaymentLookup(PgPaymentStatus.WAITING_FOR_DEPOSIT, SERVER_AMOUNT, method, LOOKUP_ACCOUNT);
+    }
+
+    private PaymentVirtualAccount virtualAccount(Payment payment) {
+        return virtualAccountRepository.findByPaymentId(payment.getId()).orElseThrow();
+    }
+
+    private int virtualAccountCount(Payment payment) {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payment_virtual_account WHERE payment_id = ?", Integer.class, payment.getId());
     }
 
     /**

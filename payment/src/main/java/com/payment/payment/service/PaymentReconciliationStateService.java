@@ -17,7 +17,11 @@ import com.payment.payment.domain.PaymentCancel;
 import com.payment.payment.domain.PaymentCancelRepository;
 import com.payment.payment.domain.PaymentCancelStatus;
 import com.payment.payment.domain.PaymentCompletedEvent;
+import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentVirtualAccount;
+import com.payment.payment.domain.PaymentVirtualAccountRepository;
+import com.payment.payment.domain.PgVirtualAccount;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -48,6 +52,7 @@ public class PaymentReconciliationStateService {
     private final OrderStockService orderStockService;
     private final PaymentRepository paymentRepository;
     private final PaymentCancelRepository paymentCancelRepository;
+    private final PaymentVirtualAccountRepository virtualAccountRepository;
     private final ApplicationEventPublisher eventPublisher;
 
     // ---- 대상 고르기 (락 없음) ----
@@ -109,6 +114,32 @@ public class PaymentReconciliationStateService {
         payment.confirmApprovedByReconciliation(approvedAmount);
         eventPublisher.publishEvent(new PaymentCompletedEvent(
                 orderId, payment.getId(), payment.getPaymentKey(), payment.getAmount()));
+        return true;
+    }
+
+    /**
+     * 승인 응답을 놓친 사이 가상계좌가 발급됐다. WAITING_FOR_DEPOSIT / WAITING_FOR_DEPOSIT + 계좌 행. (5-4)
+     * 재고는 선차감 그대로 쥔다. 돈이 들어온 것이 아니므로 결제 완료 이벤트는 내지 않는다.
+     * {@code secret}은 승인 응답에만 있으므로 NULL로 남긴다. 이 주문의 웹훅은 비교 없이 대사 조회로 처리한다. (결정 9)
+     *
+     * @param method 조회 응답의 결제수단. 저장한 값과 다르면 응답을 따르고 {@code log.error}를 남긴다
+     */
+    @Transactional
+    public boolean confirmWaitingForDeposit(Long orderId, PaymentMethod method, PgVirtualAccount issued) {
+        Order order = findOrderForUpdate(orderId);
+        Payment payment = findPayment(orderId);
+        if (!order.isAwaitingPaymentReconciliation() || !payment.isAwaitingReconciliation()) {
+            return skipped("승인 대사", order, payment.getStatus());
+        }
+        PaymentMethod requested = payment.getMethod();
+        if (payment.correctMethod(method)) {
+            log.error("[승인 대사] 결제수단 불일치. 토스 응답을 따른다. orderId={}, 요청={}, 토스 응답={}",
+                    orderId, requested, method);
+        }
+        order.confirmWaitingForDepositByReconciliation();
+        payment.confirmWaitingForDepositByReconciliation();
+        virtualAccountRepository.save(PaymentVirtualAccount.issue(
+                payment.getId(), issued.bankCode(), issued.accountNumber(), issued.dueDate(), null));
         return true;
     }
 
