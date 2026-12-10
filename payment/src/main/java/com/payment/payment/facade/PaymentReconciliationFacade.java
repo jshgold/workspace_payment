@@ -71,7 +71,10 @@ public class PaymentReconciliationFacade {
      * NOT_FOUND_PAYMENT                    → FAILED + 재고 복구 + log.error (결제 쪽 장애)
      * 조회 실패                            → 바꾸지 않음, 다음 회차
      * 조회 거절 (일반 404, 400 등)           → 바꾸지 않음 + log.error, 연속 실패에 세지 않음
-     * 그 밖의 상태 (가상계좌, 부분 취소)     → 바꾸지 않음 + log.error (이 서비스에서 생길 수 없음)
+     * WAITING_FOR_DEPOSIT + 금액 = 서버 금액 → WAITING_FOR_DEPOSIT + 계좌 행 생성(secret NULL), 재고 그대로 (5-4)
+     *   계좌 정보가 온전하지 않음          → 바꾸지 않음 + log.error
+     * WAITING_FOR_DEPOSIT + 금액 ≠ 서버 금액 → DONE 금액 불일치와 같음
+     * PARTIAL_CANCELED                     → 바꾸지 않음 + log.error (부분 취소가 없으므로 생길 수 없음)
      * </pre>
      */
     private Outcome reconcilePayment(PaymentReconcileTarget target) {
@@ -101,12 +104,31 @@ public class PaymentReconciliationFacade {
                     target.orderId(), canceledFailureCode(target), null), target.orderId());
             case ABORTED, EXPIRED, READY, IN_PROGRESS -> apply(() -> stateService.confirmFailed(
                     target.orderId(), ErrorCode.PAYMENT_NOT_APPROVED, null), target.orderId());
-            case WAITING_FOR_DEPOSIT, PARTIAL_CANCELED -> {
+            // 금액이 다르면 카드와 같이 돌려준다. 승인 반영(3단계)의 금액 불일치 처리와 같다.
+            case WAITING_FOR_DEPOSIT -> lookup.totalAmount() == target.amount()
+                    ? confirmWaitingForDeposit(target, lookup)
+                    : cancelMismatchedApproval(target, lookup.totalAmount());
+            case PARTIAL_CANCELED -> {
                 log.error("[{}] 예상하지 못한 PG 결제 상태다. 바꾸지 않는다. orderId={}, status={}",
                         PAYMENT_JOB, target.orderId(), lookup.status());
                 yield Outcome.SKIPPED;
             }
         };
+    }
+
+    /**
+     * 승인 응답을 놓친 사이 가상계좌가 발급됐다. 주문·Payment {@code WAITING_FOR_DEPOSIT} + 계좌 행({@code secret} NULL). (5-4)
+     * 조회 응답에 계좌 정보가 온전하지 않으면 계좌 행을 만들 수 없으므로 바꾸지 않고 사람이 본다.
+     * 다시 조회해도 같은 응답일 가능성이 높아 PG 실패로 세지 않는다. (조회 거절과 같은 이유)
+     */
+    private Outcome confirmWaitingForDeposit(PaymentReconcileTarget target, PgPaymentLookup lookup) {
+        if (lookup.virtualAccount() == null) {
+            log.error("[{}] 조회가 입금 대기인데 가상계좌 정보가 온전하지 않다. 바꾸지 않는다. 확인이 필요하다. orderId={}, paymentKey={}",
+                    PAYMENT_JOB, target.orderId(), target.paymentKey());
+            return Outcome.SKIPPED;
+        }
+        return apply(() -> stateService.confirmWaitingForDeposit(
+                target.orderId(), lookup.method(), lookup.virtualAccount()), target.orderId());
     }
 
     /** 받기로 한 금액이 아니므로 돌려준다. 재취소가 실패하면 결과 모름(PAYMENT_CANCEL_FAILED)으로 두고 다음 회차에 다시 본다. */
