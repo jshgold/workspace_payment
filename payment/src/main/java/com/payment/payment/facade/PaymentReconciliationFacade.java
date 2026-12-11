@@ -98,7 +98,7 @@ public class PaymentReconciliationFacade {
         PgPaymentLookup lookup = found.get();
         return switch (lookup.status()) {
             case DONE -> lookup.totalAmount() == target.amount()
-                    ? apply(() -> stateService.confirmPaid(target.orderId(), lookup.totalAmount()), target.orderId())
+                    ? apply(() -> stateService.confirmPaid(target.orderId(), lookup.method(), lookup.totalAmount()), target.orderId())
                     : cancelMismatchedApproval(target, lookup.totalAmount());
             case CANCELED -> apply(() -> stateService.confirmFailed(
                     target.orderId(), canceledFailureCode(target), null), target.orderId());

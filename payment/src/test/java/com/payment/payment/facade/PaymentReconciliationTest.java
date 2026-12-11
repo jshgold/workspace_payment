@@ -587,6 +587,27 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
         }
 
         @Test
+        @DisplayName("VA6 — 요청 결제수단 VIRTUAL_ACCOUNT로 PAYMENT_UNKNOWN 6분 경과, PG 조회 DONE 20,000원 + 결제수단 카드 → 결제수단을 CARD로 고치고 주문 PAID, 결제 APPROVED, 계좌 행 없음, 재고 3")
+        void methodIsCorrectedWhenLookupIsDone() {
+            // given
+            Product product = saveProduct();
+            Order order = paymentUnknownOrder(product, PaymentMethod.VIRTUAL_ACCOUNT);
+            fakePaymentClient.willLookup(new PgPaymentLookup(
+                    PgPaymentStatus.DONE, SERVER_AMOUNT, PaymentMethod.CARD, null));
+
+            // when
+            reconciliationFacade.reconcilePayments();
+
+            // then
+            Payment payment = payment(order);
+            assertThat(payment.getMethod()).as("실제로 처리된 결제수단은 토스가 안다").isEqualTo(PaymentMethod.CARD);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.APPROVED);
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+            assertThat(virtualAccountCount(payment)).isZero();
+            assertThat(stock(product)).isEqualTo(3);
+        }
+
+        @Test
         @DisplayName("VA5 — VA1 뒤 같은 대사를 한 번 더 돌림 → WAITING_FOR_DEPOSIT은 승인 대사 대상이 아니라 PG 조회 0번, 계좌 행 1개 그대로")
         void secondRoundDoesNotTouchWaitingForDeposit() {
             // given
