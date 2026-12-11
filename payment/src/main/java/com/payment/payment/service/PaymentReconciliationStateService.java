@@ -102,14 +102,19 @@ public class PaymentReconciliationStateService {
 
     // ---- 승인 대사 확정 ----
 
-    /** PG가 서버 금액 그대로 승인했다. PAID / APPROVED. 재고는 결제 시작에서 이미 차감했으므로 건드리지 않는다. */
+    /**
+     * PG가 서버 금액 그대로 승인했다. PAID / APPROVED. 재고는 결제 시작에서 이미 차감했으므로 건드리지 않는다.
+     *
+     * @param method 조회 응답의 결제수단. 저장한 값과 다르면 응답을 따르고 {@code log.error}를 남긴다
+     */
     @Transactional
-    public boolean confirmPaid(Long orderId, long approvedAmount) {
+    public boolean confirmPaid(Long orderId, PaymentMethod method, long approvedAmount) {
         Order order = findOrderForUpdate(orderId);
         Payment payment = findPayment(orderId);
         if (!order.isAwaitingPaymentReconciliation() || !payment.isAwaitingReconciliation()) {
             return skipped("승인 대사", order, payment.getStatus());
         }
+        correctMethod(payment, method);
         order.confirmPaidByReconciliation();
         payment.confirmApprovedByReconciliation(approvedAmount);
         eventPublisher.publishEvent(new PaymentCompletedEvent(
@@ -131,11 +136,7 @@ public class PaymentReconciliationStateService {
         if (!order.isAwaitingPaymentReconciliation() || !payment.isAwaitingReconciliation()) {
             return skipped("승인 대사", order, payment.getStatus());
         }
-        PaymentMethod requested = payment.getMethod();
-        if (payment.correctMethod(method)) {
-            log.error("[승인 대사] 결제수단 불일치. 토스 응답을 따른다. orderId={}, 요청={}, 토스 응답={}",
-                    orderId, requested, method);
-        }
+        correctMethod(payment, method);
         order.confirmWaitingForDepositByReconciliation();
         payment.confirmWaitingForDepositByReconciliation();
         virtualAccountRepository.save(PaymentVirtualAccount.issue(
@@ -232,6 +233,15 @@ public class PaymentReconciliationStateService {
     private Order findOrderForUpdate(Long orderId) {
         return orderRepository.findByIdForUpdate(orderId)
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
+    }
+
+    /** 토스 조회 응답의 결제수단을 따른다. 요청과 달랐다면 프론트 버그이므로 결과는 그대로 처리하고 흔적만 남긴다. (intent 7절 "결제수단 불일치 처리") */
+    private void correctMethod(Payment payment, PaymentMethod actual) {
+        PaymentMethod requested = payment.getMethod();
+        if (payment.correctMethod(actual)) {
+            log.error("[승인 대사] 결제수단 불일치. 토스 응답을 따른다. orderId={}, 요청={}, 토스 응답={}",
+                    payment.getOrderId(), requested, actual);
+        }
     }
 
     private Payment findPayment(Long orderId) {
