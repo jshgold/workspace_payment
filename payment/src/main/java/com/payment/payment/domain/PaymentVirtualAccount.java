@@ -1,5 +1,7 @@
 package com.payment.payment.domain;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.LocalDateTime;
 
 import jakarta.persistence.Column;
@@ -110,6 +112,22 @@ public class PaymentVirtualAccount {
                 .dueDate(dueDate)
                 .secret(secret)
                 .build();
+    }
+
+    /**
+     * 웹훅 본문의 {@code secret}이 승인 응답으로 받은 값과 같은지 본다. (F2)
+     * 저장된 값이 없으면(승인 응답을 놓친 주문) 비교할 수 없으므로 통과시킨다.
+     * 위조 웹훅이 통과해도 확인 요청만 찍히고 상태는 대사 조회 결과로만 바뀐다. (결정 9)
+     */
+    public boolean acceptsWebhookSecret(String webhookSecret) {
+        if (secret == null) {
+            return true;
+        }
+        if (webhookSecret == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                secret.getBytes(StandardCharsets.UTF_8), webhookSecret.getBytes(StandardCharsets.UTF_8));
     }
 
     private static void requireText(String value, int maxLength, String name) {

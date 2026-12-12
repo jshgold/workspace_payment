@@ -38,7 +38,7 @@ import org.hibernate.annotations.UpdateTimestamp;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Order {
 
-    private static final int ORDER_NO_LENGTH = 36;
+    public static final int ORDER_NO_LENGTH = 36;
 
     /** 한 주문에 담을 수 있는 최대 상품 수 (intent.md 2절) */
     public static final int MAX_ITEMS = 20;

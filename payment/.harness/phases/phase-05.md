@@ -26,7 +26,8 @@
       - 완료 (2026-12-04): `PaymentStateService.issueVirtualAccount`(주문 락 → 결제수단 보정 → 전이 → 계좌 행, 중복 반영은 기존 결과 반환, 이벤트 없음). 2단계 임시 막음(결과 모름) 제거. 금액 불일치는 카드와 같은 보상 취소, 반영 실패는 결과 모름(`approved_amount` 없음). 응답에 `virtualAccount`(은행·계좌번호·기한, `secret` 제외), 같은 키 재요청도 같은 계좌(A). 결제수단이 토스 응답과 다르면 응답을 따르고 `log.error`, 실패로 돌려주지 않음(B, `Payment.correctMethod`, `complete`에도 적용). `VirtualAccountApprovalTest` 8개. 결제·주문 패키지 373개 통과
     - [x] 4. 승인 대사: 조회 `WAITING_FOR_DEPOSIT`이면 `log.error`(④) 대신 전이 + 계좌 행 생성(`secret` NULL) → `PaymentReconciliationTest`
       - 완료 (2026-12-10): `PaymentReconciliationStateService.confirmWaitingForDeposit`(주문 락 → 상태 재확인 → 결제수단 보정 → 전이 → 계좌 행 `secret` NULL, 이벤트 없음). 금액이 다르면 `DONE` 금액 불일치와 같은 재취소. 조회에 계좌 정보가 온전하지 않으면 바꾸지 않고 `log.error`, 건너뜀(PG 실패로 세지 않음). `PARTIAL_CANCELED`는 그대로 `log.error`. `PaymentReconciliationTest` VA1~VA5 추가, R11은 `PARTIAL_CANCELED`만. 결제·주문 패키지 377개 통과
-    - [ ] 5. 웹훅 API: `secret` 비교(NULL이면 건너뜀) 후 `check_requested_at`만 기록, 200. 불일치 응답 코드는 이 단계에서 제안 → 컨트롤러 테스트
+    - [x] 5. 웹훅 API: `secret` 비교(NULL이면 건너뜀) 후 `check_requested_at`만 기록, 200. 불일치 응답 코드는 이 단계에서 제안 → 컨트롤러 테스트
+      - 완료 (2026-12-12): `POST /api/webhooks/toss/deposit-callback`(`TossWebhookController`, `VirtualAccountWebhookService`). ① `secret` 불일치는 200 + `log.warn`, 찍지 않음 ② 대상 없음(없는 주문·카드·계좌 발급 전)도 200 + `log.warn` ③ 주문 상태·본문 `status`를 보지 않고 찍기만 함 ④ 더티 체킹 대신 `check_requested_at` 한 컬럼 UPDATE(`markCheckRequested`). 행 전체 UPDATE면 대사가 커밋한 `deposit_seen_at`을 NULL로 덮어씀을 테스트로 확인(더티 체킹으로 바꾸면 실패). 주문 락 없음. 형식 오류(`orderId` 없음)만 400. `TossWebhookControllerTest` 7개
     - [ ] 6. 입금 대사 회차: 세 번째 회차, 대상 조회(인덱스), 확정 대기 5분, 기한 만료 `FAILED` + 재고 복구 → 대사 테스트
     - [ ] 7. 입금 전 취소: `WAITING_FOR_DEPOSIT → CANCELING`, 입금 확인 중 409, 거절·대사 시 Payment 상태로 복귀, 성공 시 Payment `WAITING_FOR_DEPOSIT → CANCELED` → 취소 테스트
     - [ ] 8. 입금 후 취소: 환불 계좌(가상계좌 + `PAID`일 때 필수), 토스에 넘기기만 → 취소 테스트
