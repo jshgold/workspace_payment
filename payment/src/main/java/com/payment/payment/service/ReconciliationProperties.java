@@ -19,6 +19,8 @@ import jakarta.validation.constraints.Positive;
  * @param maxRoundDuration             한 회차 최대 시간. 넘으면 남은 대상은 다음 회차로 넘긴다
  * @param maxConsecutivePgFailures     PG 호출이 이만큼 연속 실패하면 그 회차를 멈춘다 (PG 장애 중 헛호출 방지)
  * @param pgCallsPerSecond             대사가 PG를 부르는 초당 상한 (토스 조회 한도 분당 200건보다 낮게)
+ * @param depositConfirmWait           입금 대사: DONE을 처음 본 뒤 이만큼 그대로여야 PAID로 확정한다. 은행의 입금 취소(1~2초 ~ 2분 남짓)를 덮는다 (5-4)
+ * @param depositExpirationGrace       입금 대사: 입금 기한({@code due_date})이 이만큼 지나야 만료로 판정한다. 토스의 입금 반영 지연을 덮는다 (5-4)
  */
 @Validated
 @ConfigurationProperties(prefix = "app.reconciliation")
@@ -28,5 +30,7 @@ public record ReconciliationProperties(
         @Positive @DefaultValue("500") int batchSize,
         @NotNull @DefaultValue("50s") Duration maxRoundDuration,
         @Positive @DefaultValue("3") int maxConsecutivePgFailures,
-        @Positive @DefaultValue("3") int pgCallsPerSecond) {
+        @Positive @DefaultValue("3") int pgCallsPerSecond,
+        @NotNull @DefaultValue("5m") Duration depositConfirmWait,
+        @NotNull @DefaultValue("10m") Duration depositExpirationGrace) {
 }

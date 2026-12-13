@@ -33,6 +33,11 @@ public class ReconciliationController {
         return ResponseEntity.ok(reconciliationFacade.reconcileCancels());
     }
 
+    @PostMapping("/deposits")
+    public ResponseEntity<ReconciliationRoundResult> reconcileDeposits() {
+        return ResponseEntity.ok(reconciliationFacade.reconcileDeposits());
+    }
+
     /** 취소 확인 필요(CANCEL_REVIEW) 건을 사람이 원인을 고친 뒤 다시 대사 대상(CANCEL_UNKNOWN)으로 되돌린다. CANCEL_REVIEW가 아니면 409. */
     @PostMapping("/cancel-reviews/{orderId}/reopen")
     public ResponseEntity<Void> reopenCancelReview(@PathVariable Long orderId) {

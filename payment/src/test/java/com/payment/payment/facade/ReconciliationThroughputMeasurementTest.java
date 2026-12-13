@@ -135,7 +135,8 @@ class ReconciliationThroughputMeasurementTest extends IntegrationTestSupport {
         // given
         PaymentReconciliationFacade facade = new PaymentReconciliationFacade(reconciliationStateService,
                 fakePaymentClient, new ReconciliationProperties(
-                        Duration.ofMinutes(5), Duration.ofMinutes(1), 500, MAX_ROUND, 3, callsPerSecond));
+                        Duration.ofMinutes(5), Duration.ofMinutes(1), 500, MAX_ROUND, 3, callsPerSecond,
+                        Duration.ofMinutes(5), Duration.ofMinutes(10)));
         fakePaymentClient.willLookup(lookupStatus, PRICE * QUANTITY);
         int stockBefore = productRepository.findById(product.getId()).orElseThrow().getStock();
         fakePaymentClient.delay(pgDelay); // 대상을 다 만든 뒤에 건다 (승인에도 적용되므로)

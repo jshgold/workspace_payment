@@ -179,11 +179,17 @@
   - `secret` 불일치, 대상 없음(없는 주문, 카드 결제, 계좌 발급 전)은 찍지 않고 `log.warn` + 200. 다시 받아도 결과가 같아 재전송은 소음만 늘린다. 400은 본문 형식 오류(`orderId` 없음)뿐이다.
   - 주문 상태와 본문 `status`를 보지 않는다(`PAID` 주문에도 찍는다). 찍기는 `check_requested_at` 한 컬럼 UPDATE로 하고 주문 행을 잠그지 않는다. 행 전체 UPDATE(더티 체킹)는 입금 대사가 쓴 `deposit_seen_at`을 덮어쓸 수 있다.
 - **입금 대사:** 기존 대사(`PaymentReconciliationFacade`)의 세 번째 회차. 승인 → 취소 → 입금 순서로 한 스레드에서 돌고, 같은 `Pacer`를 쓴다(토스 조회 한도 분당 200건).
-  - 대상: `WAITING_FOR_DEPOSIT` 주문 중 ① `check_requested_at` 있음 ② `deposit_seen_at` + 확정 대기 시간 경과 ③ `deposit_seen_at`이 없고 `due_date` + 여유 시간 경과(만료 판정)
-  - 조회 `DONE`: `deposit_seen_at`이 없으면 찍는다. 찍은 지 확정 대기 시간이 지났으면 `PAID`(Payment `APPROVED`).
-  - 조회 `WAITING_FOR_DEPOSIT`: `deposit_seen_at`을 지운다. 만료 판정 대상이면 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
-  - 조회 `CANCELED`(만료 판정 대상): `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
-  - 처리 후 `check_requested_at`은 읽은 값과 같을 때만 지운다.
+  - 대상: ① `check_requested_at` 있음 + 주문 `WAITING_FOR_DEPOSIT`·`PAID`·`FAILED` ② `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at` + 확정 대기 시간 경과 ③ `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at`이 없고 `due_date` + 여유 시간 경과(만료 판정)
+    - ①에 `PAID`·`FAILED`를 넣는 이유: 아래 "알려진 한계" 두 경우를 발견하려면 조회해야 한다. 이 주문들은 웹훅이 와야만 대상이 되므로 정상 흐름에서는 조회가 늘지 않는다. (2026-12-14 변경: 처음에는 `WAITING_FOR_DEPOSIT`만이었다)
+    - `CANCELING`·`CANCELED` 등 다른 상태는 표시가 있어도 대상이 아니다. 우리 취소에도 웹훅이 온다면 취소마다 조회가 늘기 때문이다(토스 문서 미확인). 그런 표시는 지우지 않고 남는다.
+  - `WAITING_FOR_DEPOSIT` 주문:
+    - 조회 `DONE`: `deposit_seen_at`이 없으면 찍는다. 찍은 지 확정 대기 시간이 지났으면 `PAID`(Payment `APPROVED`).
+    - 조회 `WAITING_FOR_DEPOSIT`: `deposit_seen_at`을 지운다. 만료 판정 대상이면 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
+    - 조회 `CANCELED`(만료 판정 대상): `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
+    - 그 밖의 조회 결과(만료 판정 대상이 아닌데 `CANCELED`, `NOT_FOUND_PAYMENT`, 금액 불일치 등): 바꾸지 않고 `log.error`.
+  - `PAID`·`FAILED` 주문: 상태를 바꾸지 않는다. 조회가 어긋나면(`PAID`인데 `DONE` 아님, `FAILED`인데 `DONE`) `log.error`만 남긴다.
+  - 조회 응답을 받았으면 `check_requested_at`을 읽은 값과 같을 때만 지운다. 조회 실패·거절이면 남겨 다음 회차에 다시 본다.
+  - 계좌 행은 바꾸는 컬럼 하나만 UPDATE한다(`deposit_seen_at` 찍기·지우기, `check_requested_at` 지우기). 행 전체 UPDATE는 조회하는 사이 웹훅이 찍은 `check_requested_at`을 읽었던 값으로 덮어쓴다.
   - 설정값(운영 근거 없는 초기값): 입금 확정 대기 5분, 만료 여유 시간 10분.
 - **입금 확정 대기:** 조회가 `DONE`이어도 바로 `PAID`로 바꾸지 않고, 처음 본 뒤 확정 대기 시간 동안 그대로일 때 `PAID`로 바꾼다. 은행의 입금 취소(입금 뒤 1~2초 ~ 2분 남짓)가 `PAID`를 뒤집지 않게 한다.
 - **입금 전 취소:** `WAITING_FOR_DEPOSIT → CANCELING`으로 기존 취소 흐름을 쓴다. 성공이면 주문 `CANCELED`(`FAILED` 아님), Payment `CANCELED`, 재고 복구.
@@ -234,3 +240,4 @@ phase 파일의 "시작 전에 정할 것"이나 설계 변경으로 정한 내�
 | 웹훅 `secret` 불일치·대상 없음 응답 | 200 + `log.warn`, 찍지 않음(403 아님). 대상 없음은 없는 주문·카드 결제·계좌 발급 전 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
 | 웹훅이 보는 것 | 주문 상태·본문 `status`를 보지 않고 찍기만 한다(`PAID` 주문 포함). 대상 선택은 입금 대사 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
 | 웹훅 기록 방식 | 더티 체킹 대신 `check_requested_at` 한 컬럼 UPDATE 쿼리(`@DynamicUpdate` 아님). 주문 락 없음 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
+| 입금 대사 대상 범위 | 웹훅 표시가 있으면 `WAITING_FOR_DEPOSIT`뿐 아니라 `PAID`·`FAILED` 주문도 조회(A). `PAID`·`FAILED`는 상태를 바꾸지 않고 어긋나면 `log.error`만. `CANCELING`·`CANCELED` 등은 대상 아님. `WAITING_FOR_DEPOSIT`만 보는 B는 하지 않음 | (사용자 작성) | phase-05 5-4 6단계 (2026-12-14) |
