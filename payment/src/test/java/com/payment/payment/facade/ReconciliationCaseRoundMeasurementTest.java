@@ -97,7 +97,8 @@ class ReconciliationCaseRoundMeasurementTest extends IntegrationTestSupport {
     void setUp() {
         fakePaymentClient.reset();
         facade = new PaymentReconciliationFacade(reconciliationStateService, fakePaymentClient,
-                new ReconciliationProperties(Duration.ofMinutes(5), Duration.ofMinutes(1), 500, Duration.ofSeconds(50), 3, CALLS_PER_SECOND));
+                new ReconciliationProperties(Duration.ofMinutes(5), Duration.ofMinutes(1), 500, Duration.ofSeconds(50), 3, CALLS_PER_SECOND,
+                        Duration.ofMinutes(5), Duration.ofMinutes(10)));
         approveFacade = new PaymentFacade(approveStateService, fakePaymentClient);
         cancelFacade = new PaymentCancelFacade(cancelStateService, fakePaymentClient);
         product = productRepository.save(Product.create("키보드", PRICE, COUNT * QUANTITY + 100));

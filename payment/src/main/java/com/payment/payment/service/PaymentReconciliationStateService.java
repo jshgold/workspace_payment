@@ -19,6 +19,7 @@ import com.payment.payment.domain.PaymentCancelStatus;
 import com.payment.payment.domain.PaymentCompletedEvent;
 import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PaymentVirtualAccount;
 import com.payment.payment.domain.PaymentVirtualAccountRepository;
 import com.payment.payment.domain.PgVirtualAccount;
@@ -169,6 +170,109 @@ public class PaymentReconciliationStateService {
         order.keepPaymentUnknownByReconciliation();
         payment.keepUnknownAfterCancelFailure(approvedAmount);
         return true;
+    }
+
+    // ---- 입금 대사 (phase-05 5-4 6단계) ----
+
+    /** 입금 대사 대상을 락 없이 고른다. 대상 조건은 {@link PaymentVirtualAccountRepository#findDepositTargetOrderIds}. */
+    @Transactional(readOnly = true)
+    public ReconcileBatch<DepositReconcileTarget> findDepositTargets(long afterId, LocalDateTime confirmBefore,
+                                                                    LocalDateTime expireBefore, int size) {
+        List<Long> ids = virtualAccountRepository.findDepositTargetOrderIds(afterId, confirmBefore, expireBefore, size);
+        Map<Long, OrderStatus> statuses = orderRepository.findAllById(ids).stream()
+                .collect(Collectors.toMap(Order::getId, Order::getStatus));
+        Map<Long, Payment> payments = paymentRepository.findAllByOrderIdIn(ids).stream()
+                .collect(Collectors.toMap(Payment::getOrderId, Function.identity()));
+        Map<Long, PaymentVirtualAccount> accounts = virtualAccountRepository.findAllByPaymentIdIn(
+                        payments.values().stream().map(Payment::getId).toList()).stream()
+                .collect(Collectors.toMap(PaymentVirtualAccount::getPaymentId, Function.identity()));
+
+        List<DepositReconcileTarget> targets = new ArrayList<>();
+        for (Long id : ids) {
+            Payment payment = payments.get(id);
+            PaymentVirtualAccount account = payment == null ? null : accounts.get(payment.getId());
+            if (account == null || !statuses.containsKey(id)) {
+                // 대상 쿼리가 계좌 행·결제·주문을 조인해서 고르므로 생길 수 없다.
+                log.error("[입금 대사] 결제 또는 계좌 행이 없다. 건너뛴다. orderId={}", id);
+                continue;
+            }
+            targets.add(new DepositReconcileTarget(id, statuses.get(id), payment.getPaymentKey(), payment.getAmount(),
+                    account.getId(), account.getCheckRequestedAt(), account.getDepositSeenAt(), account.getDueDate()));
+        }
+        return new ReconcileBatch<>(targets, ids.size(), ids.isEmpty() ? null : ids.getLast());
+    }
+
+    /**
+     * 조회가 DONE인데 아직 본 적이 없다. {@code deposit_seen_at}을 찍고 확정 대기를 시작한다. 주문 상태는 그대로다.
+     * 주문 락을 잡지 않고 계좌 행의 컬럼만 바꾼다. (웹훅 기록과 같은 이유)
+     */
+    @Transactional
+    public void markDepositSeen(DepositReconcileTarget target) {
+        LocalDateTime now = LocalDateTime.now();
+        virtualAccountRepository.markDepositSeen(target.virtualAccountId(), now);
+        clearCheckRequested(target, now);
+    }
+
+    /** 조회가 WAITING_FOR_DEPOSIT이고 만료 판정 대상이 아니다. 입금을 봤던 기록을 지운다(입금 전이거나 은행이 입금을 취소함). */
+    @Transactional
+    public void resetDepositSeen(DepositReconcileTarget target) {
+        LocalDateTime now = LocalDateTime.now();
+        if (target.depositSeenAt() != null) {
+            log.warn("[입금 대사] 입금을 봤던 주문이 다시 입금 대기다. 은행 입금 취소로 보고 확정 대기를 처음부터 다시 한다. orderId={}, 처음 본 시각={}",
+                    target.orderId(), target.depositSeenAt());
+            virtualAccountRepository.clearDepositSeen(target.virtualAccountId(), now);
+        }
+        clearCheckRequested(target, now);
+    }
+
+    /** 상태를 바꿀 일이 없다(확정 대기 중, 사람이 볼 건, PAID·FAILED 주문 확인). 웹훅 확인 요청만 지운다. */
+    @Transactional
+    public void clearCheckRequested(DepositReconcileTarget target) {
+        clearCheckRequested(target, LocalDateTime.now());
+    }
+
+    /**
+     * 입금 확정 대기를 지나도 DONE이다. 주문 PAID, Payment APPROVED(승인 금액 기록). 재고는 결제 시작에서 이미 차감했다.
+     * 카드 대사의 PAID 확정과 같이 결제 완료 이벤트를 낸다.
+     */
+    @Transactional
+    public boolean confirmDeposit(DepositReconcileTarget target, long depositedAmount) {
+        Order order = findOrderForUpdate(target.orderId());
+        Payment payment = findPayment(target.orderId());
+        if (order.getStatus() != OrderStatus.WAITING_FOR_DEPOSIT || payment.getStatus() != PaymentStatus.WAITING_FOR_DEPOSIT) {
+            return skipped("입금 대사", order, payment.getStatus());
+        }
+        order.confirmDeposit();
+        payment.confirmDeposit(depositedAmount);
+        clearCheckRequested(target, LocalDateTime.now());
+        eventPublisher.publishEvent(new PaymentCompletedEvent(
+                target.orderId(), payment.getId(), payment.getPaymentKey(), payment.getAmount()));
+        return true;
+    }
+
+    /** 입금 기한이 지나도 입금이 없다. 주문·Payment FAILED + VIRTUAL_ACCOUNT_EXPIRED, 재고 복구(orders → product id 오름차순). */
+    @Transactional
+    public boolean expireDeposit(DepositReconcileTarget target) {
+        Order order = findOrderForUpdate(target.orderId());
+        Payment payment = findPayment(target.orderId());
+        if (order.getStatus() != OrderStatus.WAITING_FOR_DEPOSIT || payment.getStatus() != PaymentStatus.WAITING_FOR_DEPOSIT) {
+            return skipped("입금 대사", order, payment.getStatus());
+        }
+        order.expireDeposit();
+        payment.expireDeposit();
+        orderStockService.restore(order);
+        clearCheckRequested(target, LocalDateTime.now());
+        return true;
+    }
+
+    private void clearCheckRequested(DepositReconcileTarget target, LocalDateTime now) {
+        if (target.checkRequestedAt() == null) {
+            return;
+        }
+        int cleared = virtualAccountRepository.clearCheckRequested(target.virtualAccountId(), target.checkRequestedAt(), now);
+        if (cleared == 0) {
+            log.info("[입금 대사] 조회하는 사이 새 웹훅이 왔다. 확인 요청을 남겨 다음 회차에 다시 본다. orderId={}", target.orderId());
+        }
     }
 
     // ---- 취소 대사 확정 ----

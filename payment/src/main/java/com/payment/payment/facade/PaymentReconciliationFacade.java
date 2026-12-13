@@ -8,11 +8,14 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 
 import com.payment.common.exception.ErrorCode;
+import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentLookupRejectedException;
 import com.payment.payment.domain.PgPaymentLookup;
+import com.payment.payment.domain.PgPaymentStatus;
 import com.payment.payment.dto.ReconciliationRoundResult;
 import com.payment.payment.service.CancelReconcileTarget;
+import com.payment.payment.service.DepositReconcileTarget;
 import com.payment.payment.service.PaymentReconcileTarget;
 import com.payment.payment.service.PaymentReconciliationStateService;
 import com.payment.payment.service.ReconcileBatch;
@@ -41,6 +44,7 @@ public class PaymentReconciliationFacade {
 
     private static final String PAYMENT_JOB = "승인 대사";
     private static final String CANCEL_JOB = "취소 대사";
+    private static final String DEPOSIT_JOB = "입금 대사";
 
     private final PaymentReconciliationStateService stateService;
     private final PaymentClient paymentClient;
@@ -57,6 +61,21 @@ public class PaymentReconciliationFacade {
     /** 취소 대사. 대상: {@code CANCEL_UNKNOWN}, {@code CANCELING} (상태가 된 지 기준 시간 경과) */
     public ReconciliationRoundResult reconcileCancels() {
         return runRound(CANCEL_JOB, stateService::findCancelTargets, this::reconcileCancel);
+    }
+
+    /**
+     * 입금 대사. 승인 → 취소 다음 세 번째 회차다. (phase-05 5-4 6단계, intent 5절 "입금 대사")
+     * 대상: 웹훅 확인 요청이 있는 {@code WAITING_FOR_DEPOSIT}·{@code PAID}·{@code FAILED} 주문,
+     * 입금을 본 지 확정 대기 시간이 지난 입금 대기 주문, 입금을 못 봤고 기한 + 여유 시간이 지난 입금 대기 주문.
+     * 시각 기준은 회차 시작에 한 번 정한다.
+     */
+    public ReconciliationRoundResult reconcileDeposits() {
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime confirmBefore = now.minus(properties.depositConfirmWait());
+        LocalDateTime expireBefore = now.minus(properties.depositExpirationGrace());
+        return runRound(DEPOSIT_JOB,
+                (before, afterId, size) -> stateService.findDepositTargets(afterId, confirmBefore, expireBefore, size),
+                target -> reconcileDeposit(target, confirmBefore, expireBefore));
     }
 
     // ---- 승인 대사: 건 하나 ----
@@ -201,6 +220,122 @@ public class PaymentReconciliationFacade {
                 yield Outcome.SKIPPED;
             }
         };
+    }
+
+    // ---- 입금 대사: 건 하나 ----
+
+    /**
+     * <pre>
+     * 입금 대기 주문
+     *   DONE, 처음 봄                          → deposit_seen_at 찍음 (확정 대기 시작)
+     *   DONE, 본 지 확정 대기 시간 지남         → PAID / APPROVED (재고 그대로)
+     *   DONE, 확정 대기 중                      → 그대로
+     *   WAITING_FOR_DEPOSIT, 만료 판정 대상     → FAILED + VIRTUAL_ACCOUNT_EXPIRED + 재고 복구
+     *   WAITING_FOR_DEPOSIT, 그 밖              → deposit_seen_at 지움 (입금 전이거나 은행이 입금을 취소함)
+     *   CANCELED, 만료 판정 대상                → FAILED + VIRTUAL_ACCOUNT_EXPIRED + 재고 복구
+     *   그 밖 (NOT_FOUND_PAYMENT, 금액 불일치 등) → 바꾸지 않음 + log.error
+     * PAID·FAILED 주문 (웹훅 확인 요청이 있을 때만 대상)
+     *   상태를 바꾸지 않는다. PAID인데 DONE이 아니거나, FAILED인데 DONE이면 log.error (intent 5절 "알려진 한계")
+     * 조회 응답을 받았으면 확인 요청을 읽은 값과 같을 때만 지운다. 조회 실패·거절이면 남긴다.
+     * </pre>
+     */
+    private Outcome reconcileDeposit(DepositReconcileTarget target, LocalDateTime confirmBefore,
+                                     LocalDateTime expireBefore) {
+        OrderStatus status = target.orderStatus();
+        if (status != OrderStatus.WAITING_FOR_DEPOSIT && status != OrderStatus.PAID && status != OrderStatus.FAILED) {
+            // 대상 쿼리가 세 상태만 고르므로 생길 수 없다.
+            log.error("[{}] 입금 대사 대상이 아닌 주문 상태다. 건너뛴다. orderId={}, status={}", DEPOSIT_JOB, target.orderId(), status);
+            return Outcome.SKIPPED;
+        }
+
+        Optional<PgPaymentLookup> found;
+        try {
+            found = paymentClient.lookup(target.paymentKey());
+        } catch (PaymentLookupRejectedException e) {
+            return lookupRejected(DEPOSIT_JOB, target.orderId(), target.paymentKey(), e);
+        } catch (RuntimeException e) {
+            log.warn("[{}] PG 조회 실패. 다음 회차에 다시 조회한다. orderId={}, cause={}",
+                    DEPOSIT_JOB, target.orderId(), e.getClass().getSimpleName());
+            return Outcome.PG_FAILED;
+        }
+
+        if (status == OrderStatus.WAITING_FOR_DEPOSIT) {
+            return reconcileWaitingDeposit(target, found, confirmBefore, expireBefore);
+        }
+        return checkSettledDeposit(target, found);
+    }
+
+    private Outcome reconcileWaitingDeposit(DepositReconcileTarget target, Optional<PgPaymentLookup> found,
+                                            LocalDateTime confirmBefore, LocalDateTime expireBefore) {
+        if (found.isEmpty()) {
+            log.error("[{}] 입금 대기 주문이 PG에 없다(NOT_FOUND_PAYMENT). 바꾸지 않는다. 확인이 필요하다. orderId={}, paymentKey={}",
+                    DEPOSIT_JOB, target.orderId(), target.paymentKey());
+            return keep(target);
+        }
+
+        PgPaymentLookup lookup = found.get();
+        boolean expirable = !target.dueDate().isAfter(expireBefore);
+        return switch (lookup.status()) {
+            case DONE -> {
+                if (lookup.totalAmount() != target.amount()) {
+                    log.error("[{}] 입금 금액이 서버 금액과 다르다. 바꾸지 않는다. 확인이 필요하다. orderId={}, 서버 금액={}, PG 금액={}",
+                            DEPOSIT_JOB, target.orderId(), target.amount(), lookup.totalAmount());
+                    yield keep(target);
+                }
+                if (target.depositSeenAt() == null) {
+                    yield touch(() -> stateService.markDepositSeen(target), target.orderId());
+                }
+                if (!target.depositSeenAt().isAfter(confirmBefore)) {
+                    yield apply(() -> stateService.confirmDeposit(target, lookup.totalAmount()), target.orderId());
+                }
+                yield touch(() -> stateService.clearCheckRequested(target), target.orderId());
+            }
+            case WAITING_FOR_DEPOSIT -> expirable
+                    ? apply(() -> stateService.expireDeposit(target), target.orderId())
+                    : touch(() -> stateService.resetDepositSeen(target), target.orderId());
+            case CANCELED -> {
+                if (expirable) {
+                    yield apply(() -> stateService.expireDeposit(target), target.orderId());
+                }
+                log.error("[{}] 기한 전 입금 대기 주문이 PG에서 취소됐다. 바꾸지 않는다. 확인이 필요하다. orderId={}",
+                        DEPOSIT_JOB, target.orderId());
+                yield keep(target);
+            }
+            default -> {
+                log.error("[{}] 예상하지 못한 PG 결제 상태다. 바꾸지 않는다. orderId={}, status={}",
+                        DEPOSIT_JOB, target.orderId(), lookup.status());
+                yield keep(target);
+            }
+        };
+    }
+
+    /** PAID·FAILED 주문은 상태를 바꾸지 않는다. 결정 7(역행 간선 없음)과 만료 뒤 입금은 사람이 처리한다. */
+    private Outcome checkSettledDeposit(DepositReconcileTarget target, Optional<PgPaymentLookup> found) {
+        PgPaymentStatus pgStatus = found.map(PgPaymentLookup::status).orElse(null);
+        if (target.orderStatus() == OrderStatus.PAID && pgStatus != PgPaymentStatus.DONE) {
+            log.error("[{}] 결제 완료 주문인데 PG가 입금 완료가 아니다(확정 대기를 넘긴 은행 입금 취소 등). 바꾸지 않는다. 배송 보류 등 확인이 필요하다. orderId={}, PG 상태={}",
+                    DEPOSIT_JOB, target.orderId(), pgStatus == null ? "NOT_FOUND_PAYMENT" : pgStatus);
+        } else if (target.orderStatus() == OrderStatus.FAILED && pgStatus == PgPaymentStatus.DONE) {
+            log.error("[{}] 입금 기한이 지나 실패한 주문에 입금됐다. 바꾸지 않는다. 사람이 환불해야 한다. orderId={}",
+                    DEPOSIT_JOB, target.orderId());
+        }
+        return keep(target);
+    }
+
+    /** 상태를 바꾸지 않고 웹훅 확인 요청만 지운다. */
+    private Outcome keep(DepositReconcileTarget target) {
+        return touch(() -> stateService.clearCheckRequested(target), target.orderId());
+    }
+
+    /** 상태 전이가 아닌 표시 컬럼 변경. 성공하면 건너뜀으로 센다(확정한 것이 아니므로). */
+    private Outcome touch(Runnable update, Long orderId) {
+        try {
+            update.run();
+            return Outcome.SKIPPED;
+        } catch (RuntimeException e) {
+            log.error("대사 표시 반영 실패. 다음 회차에 다시 본다. orderId={}", orderId, e);
+            return Outcome.ERROR;
+        }
     }
 
     /**

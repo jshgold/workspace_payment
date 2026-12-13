@@ -53,6 +53,8 @@ public class BackgroundJobConfig {
         private void reconcile() {
             runSafely("승인 대사", reconciliationFacade::reconcilePayments);
             runSafely("취소 대사", reconciliationFacade::reconcileCancels);
+            // 세 번째 회차. 한 스레드에서 차례로 돌아 토스 조회가 합쳐서 pg-calls-per-second를 넘지 않는다. (5-4 결정 4)
+            runSafely("입금 대사", reconciliationFacade::reconcileDeposits);
         }
 
         private void expire() {
