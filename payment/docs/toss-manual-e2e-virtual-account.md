@@ -26,9 +26,26 @@
 | # | 할 일 | 상태 |
 |---|---|---|
 | P1 | **결제창 페이지가 가상계좌를 지원해야 한다.** `../front_payment/toss-test-checkout.html`에 결제수단 선택(`CARD`/`VIRTUAL_ACCOUNT`), `validHours` 입력(기본 24, 1~2160), curl `method` 포함, 가상계좌 성공 화면 "결제 완료 아님" 표시가 추가됐다(front_payment 담당 agent, 2026-12-14. 현재 동작은 `../front_payment/CLAUDE.md` 2절) | 해결 (2026-12-14) |
-| P2 | **토스가 로컬 서버로 웹훅을 보낼 수 있어야 한다.** 터널(ngrok 등)로 `http://localhost:8080`을 외부 주소로 열고, 개발자센터 웹훅에 `{터널 주소}/api/webhooks/toss/deposit-callback`을 `DEPOSIT_CALLBACK` 하나만 등록한다(`PAYMENT_STATUS_CHANGED`는 등록하지 않음, 결정 6) | 미해결 |
-| P3 | **테스트 환경에서 입금하는 방법을 토스 문서로 확인한다.** 기억에 의존하지 않는다. 확인한 방법(개발자센터 화면 또는 API)과 문서 위치를 여기에 적는다 | 미확인 |
-| P4 | 입금 기한 만료(VE4)를 기다릴 수 있게 결제창의 `validHours`를 짧게(예: 1시간) 줄 수 있는지 확인한다. 우리 서버는 토스 응답의 `dueDate`를 저장하므로 서버 설정은 바꿀 필요가 없다 | 결제창이 1~2160을 받는다(front_payment CLAUDE.md 2절). 토스 문서 출처는 front agent 보고에서 확인 필요 |
+| P2 | **토스가 로컬 서버로 웹훅을 보낼 수 있어야 한다.** 터널(ngrok 등)로 `http://localhost:8080`을 외부 주소로 열고, 개발자센터 웹훅에 `{터널 주소}/api/webhooks/toss/deposit-callback`을 `DEPOSIT_CALLBACK` 하나만 등록한다(`PAYMENT_STATUS_CHANGED`는 등록하지 않음, 결정 6) | 방법 확인, 실행은 사용자 (아래 "P2 절차") |
+| P3 | **테스트 환경에서 입금하는 방법을 토스 문서로 확인한다.** 기억에 의존하지 않는다. 확인한 방법(개발자센터 화면 또는 API)과 문서 위치를 여기에 적는다 | 확인 (2026-12-14): 아래 "P3 확인 내용" |
+| P4 | 입금 기한 만료(VE4)를 기다릴 수 있게 결제창의 `validHours`를 짧게(예: 1시간) 줄 수 있는지 확인한다. 우리 서버는 토스 응답의 `dueDate`를 저장하므로 서버 설정은 바꿀 필요가 없다 | 최대값 확인, 최소값은 문서에 없음 (아래 "P4 확인 내용") |
+
+**P2 절차** (토스 문서 [웹훅 연결하기](https://docs.tosspayments.com/guides/v2/webhook) "로컬 환경에서 웹훅을 받을 수 있나요?"에 ngrok 사용법이 있다)
+1. ngrok 설치·로그인(사용자). 2026-12-14 기준 이 PC에 `ngrok`, `cloudflared` 모두 없음
+2. 서버 실행 뒤 `ngrok http 8080` → Forwarding 주소 확인
+3. [개발자센터 웹훅 페이지](https://developers.tosspayments.com/my/webhooks)에 `{Forwarding 주소}/api/webhooks/toss/deposit-callback`, 이벤트 `DEPOSIT_CALLBACK` 하나만 등록
+4. 확인: 개발자센터 웹훅 상세의 전송 기록, ngrok 인스펙터(`http://127.0.0.1:4040`)에서 본문 확인 가능
+- ngrok 무료 주소는 다시 실행하면 바뀔 수 있다. 바뀌면 개발자센터 등록 주소도 고친다.
+
+**P3 확인 내용** (토스 문서 [가상계좌 결제창 연동하기](https://docs.tosspayments.com/guides/v2/payment-window/integration-virtual-account) 5절 "테스트 입금하기")
+- 테스트 환경에서 발급된 계좌로 직접 입금할 수 없다.
+- [개발자센터 테스트 거래내역](https://developers.tosspayments.com/my/payment-logs)에서 해당 결제 행의 가장 오른쪽 칼럼 **입금처리・취소**를 누른다. 문서는 "실제 동작과 동일하게 테스트할 수 있다"고 한다.
+- 같은 절: 입금되면 토스 결제 `DONE`으로 바뀌고 `DEPOSIT_CALLBACK`이 등록 URL로 온다. 본문 `secret`을 승인 응답 `secret`과 비교한다.
+- 영향: VE2-4(취소된 계좌 입금), VE4-3(기한 뒤 입금)은 실제 은행 입금이 아니라 이 버튼으로 시도한다. 버튼이 아예 보이지 않거나 눌리지 않는 것도 "막힘"의 한 형태로 기록한다(실제 은행 입금에서의 동작과 같다고 단정하지 않는다).
+
+**P4 확인 내용** (토스 [API 레퍼런스](https://docs.tosspayments.com/reference) 가상계좌 발급 API `validHours`)
+- 최대 `2160`시간(90일), 값이 없으면 기본 `168`시간(7일). 최소값은 문서에 적혀 있지 않다. 결제창 SDK의 `validHours`도 같은 범위인지는 문서로 확인하지 못했다 → VE4-1에서 `1`을 넣어 토스 응답 `dueDate`가 발급 + 1시간인지로 확인한다.
+- 같은 레퍼런스의 `dueDate` 설명: "`dueDate`이 지난 시점에 입금을 시도하면 실패합니다." Q1의 문서상 답이다. VE4-3에서 실제로 확인한다.
 
 ### 1-3. 이 문서에서 쓰는 설정값
 - 입금 대사: 1분마다 실행(승인 → 취소 → 입금 회차 순), 입금 확정 대기 5분, 만료 여유 10분 (`application.yaml`)

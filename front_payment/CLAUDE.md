@@ -1,42 +1,46 @@
-  토스페이먼츠 테스트 환경에서 결제창으로 paymentKey를 받기 위한 "수동 테스트용 정적 HTML 페이지"를 만들어줘.
-  이 페이지는 결제 UI가 아니라, 우리 서버의 결제 승인 API를 수동 확인할 때 paymentKey를 얻는 최소 도구야.
+# front_payment 규칙
 
-  ## 먼저 할 것 (구현 전)
-  - 구현 전에 토스페이먼츠 공식 문서로 아래를 확인하고, 기억에 의존하지 마.
-    - 결제창 SDK(v2)의 스크립트 주소, 초기화 방법, requestPayment 파라미터 형식
-    - 클라이언트 키 종류(결제창용 키와 API 개별 연동 키의 차이)와 이 연동에 맞는 키
-    - successUrl / failUrl로 돌아올 때 쿼리 파라미터(paymentKey, orderId, amount 등)
-    - 문서 원문은 https://docs.tosspayments.com/llms.txt 에서 목록을 찾고, 각 문서 URL 뒤에 .md 를 붙이면 마크다운으로 읽을 수 있어.
-  - 확인한 문서 URL을 결과 보고에 적어줘.
+이 폴더는 백엔드(`../payment`) 수동 E2E용 **테스트 결제창**이다. 결제 UI가 아니다. 토스페이먼츠 테스트 환경에서 결제창을 열어 `paymentKey`를 받고, 백엔드 승인 API를 부를 curl을 만들어 주는 최소 도구다.
+작업 지시는 매번 프롬프트로 받는다. 이 파일은 작업이 바뀌어도 지키는 규칙과 페이지의 현재 동작만 둔다.
 
-  ## 만들 것
-  - 파일 1개: ./toss-test-checkout.html (외부 빌드 도구 없이, 브라우저에서 파일 또는 간단한 정적 서버로 열 수 있어야 해)
-  - 입력 필드:
-    - 클라이언트 키 (테스트 키, 직접 입력)
-    - 주문번호 orderId (우리 DB의 orders.order_no 값을 붙여넣음. 36자 UUID 문자열)
-    - 결제 금액 (정수, 원)
-    - 주문명
-  - 동작:
-    1) 버튼을 누르면 입력한 값으로 결제창을 연다 (카드 결제 기준).
-    2) 결제 성공 후 돌아오면 같은 페이지에서 쿼리 파라미터의 paymentKey, orderId, amount를 화면에 크게 표시한다.
-    3) 아래 curl 명령을 값이 채워진 상태로 만들어 복사 버튼과 함께 보여준다. (Idempotency-Key는 crypto.randomUUID()로 생성)
-       curl -X POST "http://localhost:8080/api/orders/{주문ID}/payments/approve" \
-         -H "Content-Type: application/json" \
-         -H "Idempotency-Key: {uuid}" \
-         -d '{"amount": {amount}, "paymentKey": "{paymentKey}"}'
-       {주문ID}는 우리 서버 내부 PK(숫자)라서 페이지에서 별도 입력 필드로 받는다.
-    4) 실패(failUrl)로 돌아오면 code, message를 표시한다.
-  - 서버 API를 페이지에서 직접 호출하지는 마. curl 문자열만 만들어줘. (CORS와 키 관리 문제를 피하기 위해서야)
+## 1. 파일
+- `./toss-test-checkout.html` 한 파일이다. 기능을 바꾸면 **이 파일을 수정한다.** 새 페이지를 따로 만들지 않는다(지시가 있을 때만 예외).
+- 여는 방법: 이 폴더에서 `python3 -m http.server 8000` → `http://localhost:8000/toss-test-checkout.html`
 
-  ## 제약
-  - 어떤 키도 파일에 하드코딩하지 마. 클라이언트 키는 입력창으로만 받고, localStorage 등에 저장하지 마.
-  - 시크릿 키는 이 페이지에 절대 넣지 않는다. (브라우저에 노출되면 안 되는 키야)
-  - 프레임워크, 번들러, npm 사용 금지. 순수 HTML/CSS/JS 한 파일.
-  - 스타일은 최소한으로. 화면은 한국어.
-  - 기존 프로젝트 파일(src/, build.gradle.kts 등)은 수정하지 마. docs/ 아래 새 파일만 만든다.
-  - .env, 시크릿 파일은 읽지 마. git commit이나 push는 하지 마.
+## 2. 페이지의 현재 동작
+기능을 바꾸면 이 절도 같이 고친다.
+- 입력: 클라이언트 키(테스트 키, 직접 입력), 주문번호 `orderId`(백엔드 `orders.order_no`, 36자 UUID), 결제 금액(정수, 원), 주문명, 주문 ID(백엔드 내부 PK, 숫자. curl에만 씀)
+- 결제수단: `CARD`(기본) / `VIRTUAL_ACCOUNT` 중 선택. 가상계좌를 고르면 `validHours`(입금 기한, 시간, 기본 24, 1~2160) 입력칸이 나오고 `virtualAccount: { validHours }`로 요청한다. 고객 정보·현금영수증은 보내지 않는다(v2 SDK에서 선택값).
+- 고른 결제수단은 `successUrl`/`failUrl`에 `?checkoutMethod=...`로 붙여서 돌아온 뒤 curl의 `method`를 채운다. 쿼리에 없으면 성공 화면에서 직접 고르기 전까지 curl을 만들지 않는다.
+- 성공(`successUrl`)으로 돌아오면: 쿼리 파라미터 `paymentKey`, `orderId`, `amount`를 크게 표시하고, 값이 채워진 승인 curl(`method` 포함)을 복사 버튼과 함께 보여준다. `Idempotency-Key`는 `crypto.randomUUID()`로 만든다.
+- 가상계좌로 돌아온 경우 제목과 안내문에 "계좌 미발급 · 승인 대기, 결제 완료 아님"을 표시한다(계좌는 백엔드 승인 뒤 발급).
+- 실패(`failUrl`)로 돌아오면: `code`, `message`를 표시한다.
 
-  ## 완료 보고
-  - 만든 파일, 확인한 공식 문서 URL, 문서와 다르게 처리한 부분이 있다면 그 이유
-  - 페이지를 여는 방법 (예: python3 -m http.server 로 docs/ 를 서빙하고 접속할 주소)
-  - 문서로 확인하지 못했거나 불확실한 부분
+## 3. 백엔드 승인 API (curl 형식의 기준)
+```
+curl -X POST "http://localhost:8080/api/orders/{주문ID}/payments/approve" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: {uuid}" \
+  -d '{"amount": {amount}, "paymentKey": "{paymentKey}", "method": "{CARD | VIRTUAL_ACCOUNT}"}'
+```
+- `method`는 백엔드 필수값이다(2026-12-03부터). 빠지면 400이다. 페이지가 만드는 curl에는 카드·가상계좌 모두 들어간다.
+- 백엔드 API 형식이 바뀌면 사용자가 이 절을 고쳐 준다. 백엔드 폴더(`../payment`)는 읽지도 고치지도 않는다.
+
+## 4. 토스 문서 확인
+- 구현 전에 토스페이먼츠 공식 문서로 확인한다. 기억에 의존하지 않는다.
+- 문서 목록은 https://docs.tosspayments.com/llms.txt 에 있고, 각 문서 URL 뒤에 `.md`를 붙이면 마크다운으로 읽을 수 있다.
+- 이 페이지는 결제창 SDK v2를 쓴다. 파라미터는 v2 문서 기준으로 확인한다.
+
+## 5. 제약
+- 어떤 키도 파일에 하드코딩하지 않는다. 클라이언트 키는 입력창으로만 받고 localStorage 등에 저장하지 않는다.
+- 시크릿 키(`test_sk_...`)는 이 페이지에 절대 넣지 않는다. 페이지에서 토스 서버 API나 백엔드 API를 직접 호출하지 않는다. curl 문자열만 만든다(CORS와 키 관리 문제).
+- 프레임워크, 번들러, npm을 쓰지 않는다. 순수 HTML/CSS/JS 한 파일이다.
+- 스타일은 최소한으로 하고, 화면은 한국어로 쓴다.
+- 결제 금액 기본값은 1000원 근처로 둔다. 고액 간편결제(카카오페이 2억원·3천만원)를 요청했다가 카카오페이가 막은 적이 있다.
+- `.env`와 시크릿 파일은 읽지 않는다. git commit이나 push는 하지 않는다.
+
+## 6. 완료 보고
+- 바꾼 부분: 전/후 코드 조각
+- 확인한 공식 문서 URL, 문서와 다르게 처리한 부분이 있으면 그 이유
+- 문서로 확인하지 못했거나 불확실한 부분 (추측으로 채우지 않는다)
+- 직접 확인한 결과: 페이지를 열어 결제창이 뜨는지, 성공 화면의 curl이 3절 형식과 맞는지
