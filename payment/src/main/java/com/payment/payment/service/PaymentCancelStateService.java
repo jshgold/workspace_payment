@@ -11,6 +11,9 @@ import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentCancel;
 import com.payment.payment.domain.PaymentCancelRepository;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentStatus;
+import com.payment.payment.domain.PaymentVirtualAccount;
+import com.payment.payment.domain.PaymentVirtualAccountRepository;
 import com.payment.payment.dto.PaymentResponse;
 
 import lombok.RequiredArgsConstructor;
@@ -36,10 +39,16 @@ public class PaymentCancelStateService {
     private final PaymentRepository paymentRepository;
     private final PaymentCancelRepository paymentCancelRepository;
     private final PaymentCancelReplayer replayer;
+    private final PaymentVirtualAccountRepository virtualAccountRepository;
 
     /**
-     * 같은 키의 재전송이면 저장된 결과로 답하고, 아니면 PAID → CANCELING으로 주문을 선점하고 취소 시도를 REQUESTED로 기록한다.
+     * 같은 키의 재전송이면 저장된 결과로 답하고, 아니면 PAID·WAITING_FOR_DEPOSIT → CANCELING으로 주문을 선점하고 취소 시도를 REQUESTED로 기록한다.
      * 선점에 성공한 요청만 PG 취소를 호출할 수 있다.
+     * <p>
+     * 입금 전 취소(WAITING_FOR_DEPOSIT)는 입금 확인 중이면 409로 거절한다. (5-4 결정 8)
+     * 계좌 행은 잠그지 않고 읽는다. 웹훅이 주문 락 없이 찍기 때문에, 이 검사 직후 찍힌 확인 요청은 놓칠 수 있다.
+     * 이 검사는 화면 편의용 1차 방어이고, 입금된 계좌의 취소는 토스가 환불 계좌 없이 거절하는 것에 기댄다(수동 E2E로 확인, intent 5절 "알려진 한계").
+     * 거절되면 주문은 WAITING_FOR_DEPOSIT으로 돌아가고 남은 확인 요청을 입금 대사가 처리한다.
      */
     @Transactional
     public StartCancelResult startCanceling(StartCancelCommand command) {
@@ -49,14 +58,17 @@ public class PaymentCancelStateService {
         }
 
         Order order = findOrderForUpdate(command.orderId());
-        if (order.getStatus() != OrderStatus.PAID) {
+        if (order.getStatus() != OrderStatus.PAID && order.getStatus() != OrderStatus.WAITING_FOR_DEPOSIT) {
             return replayer.rejectNotPaid(order, command);
+        }
+        Payment payment = findPayment(order.getId());
+        if (order.getStatus() == OrderStatus.WAITING_FOR_DEPOSIT && isDepositBeingChecked(payment)) {
+            return replayer.rejectWhileDepositChecking(command);
         }
 
         order.startCanceling();
         PaymentCancel attempt = paymentCancelRepository.save(
                 PaymentCancel.request(order.getId(), command.idempotencyKey(), command.reason()));
-        Payment payment = findPayment(order.getId());
         return new StartCancelResult.Proceed(new CancelTarget(attempt.getId(), order.getId(), payment.getPaymentKey()));
     }
 
@@ -69,7 +81,10 @@ public class PaymentCancelStateService {
         return replayer.replayIfKeyExists(command);
     }
 
-    /** PG 취소 성공을 반영한다. 취소 시도 COMPLETED, 주문 CANCELED, 결제 CANCELED, 재고 복구를 한 트랜잭션으로 처리한다. */
+    /**
+     * PG 취소 성공을 반영한다. 취소 시도 COMPLETED, 주문 CANCELED, 결제 CANCELED, 재고 복구를 한 트랜잭션으로 처리한다.
+     * 입금 전 취소도 같다(결제 WAITING_FOR_DEPOSIT → CANCELED, 주문은 FAILED가 아니라 CANCELED). (5-4 결정 8)
+     */
     @Transactional
     public PaymentResponse completeCancel(CancelTarget target) {
         Order order = findOrderForUpdate(target.orderId());
@@ -86,14 +101,19 @@ public class PaymentCancelStateService {
     }
 
     /**
-     * 취소가 일어나지 않았음이 확정됐다. (PG 거절, 요청이 PG에 닿지 않음) 취소 시도 FAILED, 주문 CANCELING → PAID.
-     * 주문을 PAID로 되돌리는 것은 확정된 결과를 지우는 것이 아니라 진행 중인 취소 시도가 무산된 것이다. 시도는 기록으로 남는다.
+     * 취소가 일어나지 않았음이 확정됐다. (PG 거절, 요청이 PG에 닿지 않음) 취소 시도 FAILED, 주문은 Payment 상태로 돌아간다.
+     * Payment {@code APPROVED}면 {@code CANCELING → PAID}, {@code WAITING_FOR_DEPOSIT}이면 {@code CANCELING → WAITING_FOR_DEPOSIT}. (5-4)
+     * 확정된 결과를 지우는 것이 아니라 진행 중인 취소 시도가 무산된 것이다. 시도는 기록으로 남는다.
      */
     @Transactional
     public void failCancel(CancelTarget target, ErrorCode failureCode) {
         Order order = findOrderForUpdate(target.orderId());
         findAttempt(target.cancelId()).fail(failureCode);
-        order.revertToPaid();
+        if (findPayment(target.orderId()).returnsToWaitingForDepositWhenCancelFails()) {
+            order.revertToWaitingForDeposit();
+        } else {
+            order.revertToPaid();
+        }
     }
 
     /** PG 취소 응답을 놓쳤다. 취소 시도 UNKNOWN, 주문 CANCELING → CANCEL_UNKNOWN. 재고는 건드리지 않는다. (대사의 몫) */
@@ -102,6 +122,15 @@ public class PaymentCancelStateService {
         Order order = findOrderForUpdate(target.orderId());
         findAttempt(target.cancelId()).markUnknown();
         order.markCancelUnknown();
+    }
+
+    private boolean isDepositBeingChecked(Payment payment) {
+        if (payment.getStatus() != PaymentStatus.WAITING_FOR_DEPOSIT) {
+            return false;
+        }
+        return virtualAccountRepository.findByPaymentId(payment.getId())
+                .map(PaymentVirtualAccount::isDepositBeingChecked)
+                .orElse(false);
     }
 
     private Order findOrderForUpdate(Long orderId) {

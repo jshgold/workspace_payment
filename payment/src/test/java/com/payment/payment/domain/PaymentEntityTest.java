@@ -172,4 +172,52 @@ class PaymentEntityTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThat(payment.getMethod()).isEqualTo(PaymentMethod.CARD);
     }
+
+    @Test
+    @DisplayName("입금 전 취소: WAITING_FOR_DEPOSIT → CANCELED. 카드와 같은 cancel()로 확정한다 (5-4 결정 8)")
+    void cancelBeforeDeposit() {
+        // given
+        Payment payment = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        payment.markWaitingForDeposit();
+
+        // when
+        payment.cancel();
+
+        // then
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("APPROVED·WAITING_FOR_DEPOSIT이 아닌 결제(REQUESTED, FAILED, CANCELED)는 취소 확정할 수 없다")
+    void cancelRejectsOtherStates() {
+        // given
+        Payment requested = requested(PaymentMethod.CARD);
+        Payment expired = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        expired.markWaitingForDeposit();
+        expired.expireDeposit();
+        Payment canceled = requested(PaymentMethod.CARD);
+        canceled.approve(20_000L);
+        canceled.cancel();
+
+        // when // then
+        assertThatThrownBy(requested::cancel).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(expired::cancel).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(canceled::cancel).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("취소가 무산되면 돌아갈 곳은 Payment 상태로 정한다: WAITING_FOR_DEPOSIT이면 입금 대기, APPROVED면 결제 완료, 그 밖의 상태는 예외")
+    void returnStatusWhenCancelFails() {
+        // given
+        Payment waiting = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        waiting.markWaitingForDeposit();
+        Payment approved = requested(PaymentMethod.CARD);
+        approved.approve(20_000L);
+        Payment requested = requested(PaymentMethod.CARD);
+
+        // when // then
+        assertThat(waiting.returnsToWaitingForDepositWhenCancelFails()).isTrue();
+        assertThat(approved.returnsToWaitingForDepositWhenCancelFails()).isFalse();
+        assertThatThrownBy(requested::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
+    }
 }

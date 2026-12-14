@@ -23,14 +23,14 @@ import org.springframework.stereotype.Service;
 /**
  * 결제 취소 오케스트레이션. 이 클래스에는 {@code @Transactional}이 없다. (ARCHITECTURE 5-2)
  * <pre>
- * 1. startCanceling (짧은 트랜잭션) 멱등키 재전송 확인 + 주문 선점 PAID → CANCELING + 시도 기록(REQUESTED)
+ * 1. startCanceling (짧은 트랜잭션) 멱등키 재전송 확인 + 주문 선점 PAID·WAITING_FOR_DEPOSIT → CANCELING + 시도 기록(REQUESTED)
  * 2. PG 취소 호출    (트랜잭션 밖)   DB 커넥션을 쥐지 않는다
  * 3. 결과 반영       (짧은 트랜잭션) 아래 셋 중 하나
  * </pre>
  * PG 결과는 "돈이 돌아갔는지 아는가"로 셋으로 나눈다.
  * <ul>
  *   <li>성공 (이미 취소됨 포함): {@code completeCancel} → COMPLETED / CANCELED, 재고 복구</li>
- *   <li>명확한 실패 (거절, 요청이 PG에 닿지 않음): {@code failCancel} → FAILED / PAID. 결제가 살아 있으므로 새 키로 다시 취소할 수 있다</li>
+ *   <li>명확한 실패 (거절, 요청이 PG에 닿지 않음): {@code failCancel} → FAILED / PAID 또는 WAITING_FOR_DEPOSIT(Payment 상태로). 결제가 살아 있으므로 새 키로 다시 취소할 수 있다</li>
  *   <li>결과 모름 (타임아웃, 5xx): {@code markCancelUnknown} → UNKNOWN / CANCEL_UNKNOWN. PAID로 되돌리면 환불된 결제를 결제 완료로 오인한다</li>
  * </ul>
  * 결과 반영 자체가 실패하면(PG 성공 후 DB 실패 등) CANCELING / REQUESTED로 남고, 대사(4-4)가 확정한다.
@@ -103,11 +103,11 @@ public class PaymentCancelFacade {
             return PgRetry.onceOnUnknown(pgRetryDelay, "취소", target.orderId(),
                     () -> paymentClient.cancel(target.paymentKey(), reason, pgIdempotencyKey(target)));
         } catch (PaymentCancelDeclinedException e) {
-            log.warn("PG가 취소를 거절했다. PAID로 되돌린다. orderId={}, paymentKey={}", target.orderId(), target.paymentKey(), e);
+            log.warn("PG가 취소를 거절했다. 결제 상태(PAID 또는 WAITING_FOR_DEPOSIT)로 되돌린다. orderId={}, paymentKey={}", target.orderId(), target.paymentKey(), e);
             recordFailure(target, ErrorCode.PAYMENT_CANCEL_DECLINED);
             throw e;
         } catch (PaymentGatewayException e) {
-            log.warn("취소 요청이 PG에 닿지 않았다. PAID로 되돌린다. orderId={}, paymentKey={}", target.orderId(), target.paymentKey(), e);
+            log.warn("취소 요청이 PG에 닿지 않았다. 결제 상태(PAID 또는 WAITING_FOR_DEPOSIT)로 되돌린다. orderId={}, paymentKey={}", target.orderId(), target.paymentKey(), e);
             recordFailure(target, ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
             throw new BusinessException(ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
         } catch (RuntimeException e) {

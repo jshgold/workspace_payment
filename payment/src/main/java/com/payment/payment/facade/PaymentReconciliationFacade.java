@@ -186,7 +186,8 @@ public class PaymentReconciliationFacade {
     /**
      * <pre>
      * CANCELED           → 취소 확정: CANCELED + 재고 복구
-     * DONE               → 취소되지 않음: PAID로 돌아감 (취소 시도는 FAILED로 남음)
+     * DONE               → 취소되지 않음: Payment 상태로 돌아감 (APPROVED면 PAID, WAITING_FOR_DEPOSIT이면 WAITING_FOR_DEPOSIT. 취소 시도는 FAILED로 남음)
+     * WAITING_FOR_DEPOSIT → 입금 전 취소가 되지 않음: 위와 같음 (5-4)
      * NOT_FOUND_PAYMENT  → CANCEL_REVIEW + log.error (이미 결제된 건이 없다는 것은 시스템 장애. 대사 대상에서 빼고 사람이 확인한다)
      * 조회 실패           → 바꾸지 않음, 다음 회차
      * 그 밖의 상태         → 바꾸지 않음 + log.error
@@ -213,7 +214,7 @@ public class PaymentReconciliationFacade {
         PgPaymentLookup lookup = found.get();
         return switch (lookup.status()) {
             case CANCELED -> apply(() -> stateService.confirmCanceled(target), target.orderId());
-            case DONE -> apply(() -> stateService.confirmCancelNotApplied(target), target.orderId());
+            case DONE, WAITING_FOR_DEPOSIT -> apply(() -> stateService.confirmCancelNotApplied(target), target.orderId());
             default -> {
                 log.error("[{}] 예상하지 못한 PG 결제 상태다. 바꾸지 않는다. orderId={}, status={}",
                         CANCEL_JOB, target.orderId(), lookup.status());

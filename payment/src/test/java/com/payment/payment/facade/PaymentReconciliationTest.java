@@ -871,6 +871,98 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
         }
     }
 
+    @Nested
+    @DisplayName("취소 대사 — 입금 전 취소 (phase-05 5-4 7단계)")
+    class ReconcileCancelsBeforeDeposit {
+
+        @Test
+        @DisplayName("DC1 — 상품 1 × 재고 5, 수량 2, 입금 전 취소 타임아웃으로 CANCEL_UNKNOWN 6분 경과(결제 WAITING_FOR_DEPOSIT), PG 조회 CANCELED → 주문 CANCELED, 결제 CANCELED, 취소 시도 COMPLETED, 재고 5로 복구, PG 취소 0번")
+        void cancelUnknownBeforeDepositCanceledBecomesCanceled() {
+            // given
+            Product product = saveProduct();
+            Order order = cancelUnknownBeforeDepositOrder(product);
+            fakePaymentClient.willLookup(PgPaymentStatus.CANCELED, SERVER_AMOUNT);
+
+            // when
+            reconciliationFacade.reconcileCancels();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.CANCELED);
+            assertThat(cancelAttemptStatus(order)).isEqualTo("COMPLETED");
+            assertThat(stock(product)).isEqualTo(STOCK);
+            assertThat(fakePaymentClient.cancelCallCount()).as("대사는 조회만 한다").isZero();
+        }
+
+        @Test
+        @DisplayName("DC2 — 입금 전 취소 CANCEL_UNKNOWN 6분 경과, PG 조회 WAITING_FOR_DEPOSIT(취소되지 않음) → 주문 WAITING_FOR_DEPOSIT으로 돌아감(PAID 아님), 결제 WAITING_FOR_DEPOSIT, 취소 시도 FAILED + PAYMENT_CANCEL_NOT_APPLIED, 재고 3")
+        void cancelUnknownBeforeDepositNotCanceledReturnsToWaiting() {
+            // given
+            Product product = saveProduct();
+            Order order = cancelUnknownBeforeDepositOrder(product);
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileCancels();
+
+            // then
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(cancelAttemptStatus(order)).isEqualTo("FAILED");
+            assertThat(cancelFailureCode(order)).isEqualTo(ErrorCode.PAYMENT_CANCEL_NOT_APPLIED.name());
+            assertThat(stock(product)).isEqualTo(3);
+        }
+
+        @Test
+        @DisplayName("DC3 — 서버 중단 추정: 입금 전 취소 CANCELING 6분 경과(취소 시도 REQUESTED, 결제 WAITING_FOR_DEPOSIT), PG 조회 WAITING_FOR_DEPOSIT → 주문 WAITING_FOR_DEPOSIT, 취소 시도 FAILED + PAYMENT_CANCEL_NOT_APPLIED, 재고 3, PG 취소 0번")
+        void agedCancelingBeforeDepositNotCanceledReturnsToWaiting() {
+            // given
+            Product product = saveProduct();
+            Order order = waitingForDepositOrder(product);
+            cancelStateService.startCanceling(new StartCancelCommand(order.getId(), "cancel-key-" + order.getId(), "단순 변심"));
+            age(order, AGED_MINUTES);
+            fakePaymentClient.reset();
+            fakePaymentClient.willLookup(issuedLookup(PaymentMethod.VIRTUAL_ACCOUNT));
+
+            // when
+            reconciliationFacade.reconcileCancels();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(cancelFailureCode(order)).isEqualTo(ErrorCode.PAYMENT_CANCEL_NOT_APPLIED.name());
+            assertThat(stock(product)).isEqualTo(3);
+            assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        }
+
+        @Test
+        @DisplayName("DC4 — 입금 전 취소 CANCEL_UNKNOWN인 사이 고객이 입금해 웹훅 확인 요청이 찍힘, PG 조회 DONE 20,000원 → 취소 대사는 PAID가 아니라 WAITING_FOR_DEPOSIT으로 돌려놓고(확정은 입금 대사 몫), 확인 요청은 남아 있어 이어진 입금 대사가 조회해 deposit_seen_at을 찍는다")
+        void depositDuringCancelIsHandedToDepositReconciliation() {
+            // given
+            Product product = saveProduct();
+            Order order = cancelUnknownBeforeDepositOrder(product);
+            jdbcTemplate.update("UPDATE payment_virtual_account SET check_requested_at = NOW(6) WHERE payment_id = ?",
+                    payment(order).getId());
+            fakePaymentClient.willLookup(PgPaymentStatus.DONE, SERVER_AMOUNT);
+
+            // when
+            reconciliationFacade.reconcileCancels();
+            OrderStatus afterCancelRound = orderStatus(order);
+            boolean markKept = virtualAccount(payment(order)).getCheckRequestedAt() != null;
+            reconciliationFacade.reconcileDeposits();
+
+            // then
+            assertThat(afterCancelRound).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(markKept).as("취소 대사는 계좌 행의 확인 요청을 건드리지 않는다").isTrue();
+            assertThat(cancelFailureCode(order)).isEqualTo(ErrorCode.PAYMENT_CANCEL_NOT_APPLIED.name());
+            assertThat(virtualAccount(payment(order)).getDepositSeenAt()).as("입금 대사가 DONE을 처음 봄").isNotNull();
+            assertThat(orderStatus(order)).as("확정 대기 5분 전이라 아직 PAID 아님").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(stock(product)).isEqualTo(3);
+            assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        }
+    }
+
     // ---- 대상 상태 만들기 (실제 흐름으로 만든 뒤 시간만 옮긴다) ----
 
     /** 승인 타임아웃 → PAYMENT_UNKNOWN / UNKNOWN, 재고 3 */
@@ -915,6 +1007,30 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
         Order order = saveOrder(product);
         approve(order);
         return order;
+    }
+
+    /** 가상계좌 발급 → WAITING_FOR_DEPOSIT / WAITING_FOR_DEPOSIT + 계좌 행, 재고 3 */
+    private Order waitingForDepositOrder(Product product) {
+        Order order = saveOrder(product);
+        fakePaymentClient.willIssueVirtualAccount();
+        approve(order, PaymentMethod.VIRTUAL_ACCOUNT);
+        fakePaymentClient.reset();
+        return order;
+    }
+
+    /** 가상계좌 발급 → 입금 전 취소 타임아웃 → CANCEL_UNKNOWN / 결제 WAITING_FOR_DEPOSIT / 취소 시도 UNKNOWN, 재고 3 */
+    private Order cancelUnknownBeforeDepositOrder(Product product) {
+        Order order = waitingForDepositOrder(product);
+        fakePaymentClient.willTimeoutCancel();
+        catchThrowable(() -> cancelFacade.cancel(order.getId(), "cancel-key-" + order.getId(), "단순 변심"));
+        age(order, AGED_MINUTES);
+        fakePaymentClient.reset();
+        return order;
+    }
+
+    private String cancelFailureCode(Order order) {
+        return jdbcTemplate.queryForObject(
+                "SELECT failure_code FROM payment_cancel WHERE order_id = ?", String.class, order.getId());
     }
 
     /** 승인 → 취소 타임아웃 → CANCEL_UNKNOWN / 결제 APPROVED / 취소 시도 UNKNOWN, 재고 3 */

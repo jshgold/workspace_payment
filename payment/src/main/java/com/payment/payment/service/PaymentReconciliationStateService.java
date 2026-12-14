@@ -292,7 +292,12 @@ public class PaymentReconciliationStateService {
         return true;
     }
 
-    /** PG에서 취소되지 않았다. 취소 시도 FAILED(PAYMENT_CANCEL_NOT_APPLIED), 주문 PAID. 재고는 그대로. */
+    /**
+     * PG에서 취소되지 않았다. 취소 시도 FAILED(PAYMENT_CANCEL_NOT_APPLIED), 주문은 Payment 상태로 돌아간다
+     * ({@code APPROVED}면 PAID, {@code WAITING_FOR_DEPOSIT}이면 WAITING_FOR_DEPOSIT, 5-4). 재고는 그대로.
+     * 입금 전 취소 중에 고객이 입금했으면(조회 DONE, Payment WAITING_FOR_DEPOSIT) WAITING_FOR_DEPOSIT으로 돌아가고,
+     * PAID 확정은 입금 대사가 확정 대기를 거쳐 한다. 웹훅 확인 요청은 계좌 행에 남아 있어 입금 대사 대상이 된다.
+     */
     @Transactional
     public boolean confirmCancelNotApplied(CancelReconcileTarget target) {
         Order order = findOrderForUpdate(target.orderId());
@@ -301,7 +306,11 @@ public class PaymentReconciliationStateService {
             return skipped("취소 대사", order, attempt.getStatus());
         }
         attempt.confirmNotAppliedByReconciliation();
-        order.confirmCancelNotAppliedByReconciliation();
+        if (findPayment(target.orderId()).returnsToWaitingForDepositWhenCancelFails()) {
+            order.confirmCancelNotAppliedBeforeDepositByReconciliation();
+        } else {
+            order.confirmCancelNotAppliedByReconciliation();
+        }
         return true;
     }
 
