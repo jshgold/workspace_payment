@@ -189,6 +189,8 @@ curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_3}/payments/cancel \
 **실행 일시:** 2026-12-14 21:10 ~
 **준비 확인:** 21:10 ngrok 터널 → `localhost:8080` 연결. 터널 주소로 가짜 웹훅(`orderId=e2e-tunnel-check`)을 보내 200 + `log.warn`("대상 계좌가 없다")을 확인했다(상태 변화 없음)
 **ID (VE1 다시):** ORDER_ID=14798 / ORDER_NO=01a2748a-9c3f-798c-8ee6-b414cb2e6804 (21:32:50 생성) / PAYMENT_KEY=tviva261214o4Y0gg7qR15eu / PAYMENT_ID=14797
+**ID (VE3):** PRODUCT_ID_3=2113 (상품명 `VE3`, 1000원, 재고 5) / ORDER_ID_3=14800 / ORDER_NO_3=01a27508-10c4-77f2-8f71-568ec92d032f (23:49:52 생성, 수량 1) / PAYMENT_KEY_3=tviva261214ToPSNf0zikx6E / PAYMENT_ID_3=14799
+**ID (VE2):** ORDER_ID_2=14799 / ORDER_NO_2=01a274da-81c5-7504-9b23-12d3301d00ea (23:00:06 생성, 상품 2112 수량 1, 생성 시 재고 3) / PAYMENT_KEY_2=tviva261214c6SHdkroJVsw5 / PAYMENT_ID_2=14798
 **ID (VE1 첫 시도, 웹훅 유실):** PRODUCT_ID=2112 / ORDER_ID=14797 / ORDER_NO=01a27475-e568-73f8-ab8f-3bf67e33b1ea / PAYMENT_KEY=tviva261214QXmKcBdfd1l6S / PAYMENT_ID=14796
 
 | 단계 | 기대 | 실제 (응답 코드, 주요 필드) | DB 상태 (우리 주문 / 우리 Payment / 재고 / 계좌 행) | 결과 |
@@ -200,11 +202,14 @@ curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_3}/payments/cancel \
 | VE1-4 입금 → 웹훅 (14798) | check_requested_at 찍힘 | 21:36:42 입금처리 → **같은 초에** `POST /api/webhooks/toss/deposit-callback` **200**, 헤더 `Retried-Count: 0`(첫 전송). 로그 `입금 웹훅 확인 요청 기록 ... status=DONE, secretChecked=true`. 1분 넘게 지켜본 동안 1번만 옴 | `check_requested_at=21:36:42.424` (대사 전), 우리 주문 `WAITING_FOR_DEPOSIT` | 통과 |
 | VE1-5 대사 1회차 | deposit_seen_at 찍힘 | 21:36:48 입금 대사 회차 `대상=1, 확정=0, 건너뜀=1`(표시 컬럼 변경은 건너뜀으로 셈), 소요 478ms(토스 조회 1건) | 우리 주문 `WAITING_FOR_DEPOSIT`, `check_requested_at` NULL로 지워짐, `deposit_seen_at=21:36:48.681` | 통과 |
 | VE1-6 5분 뒤 대사 (14798) | PAID / APPROVED | 21:40:48 회차 `대상=0`(4분 경과, 아직 대기). **21:41:49 회차 `대상=1, 확정=1`**(`deposit_seen_at` + 5분 1초), 소요 525ms. 같은 시각 `[결제 완료 알림] orderId=14798, amount=1000`. 이후 회차 `대상=0` | `PAID`(21:41:49) / `APPROVED`, `approved_amount=1000`, `failure_code` NULL / 3(그대로) / `deposit_seen_at` 남아 있음 | 통과 |
-| VE2-2 입금 전 취소 | CANCELED / CANCELED, 재고 복구 | | | |
-| VE2-3 취소 뒤 웹훅 (Q5) | ? | | | |
-| VE2-4 취소된 계좌 입금 | 막힘 | | | |
-| VE3-2 환불 계좌 없는 직접 취소 (Q2) | 4xx 거절 | | | |
-| VE3-3 환불 계좌 넣은 취소 (Q3) | 200, 토스 결제 CANCELED? | | | |
+| VE2-1 발급 (14799) | 200, WAITING_FOR_DEPOSIT, 계좌 | 승인 **200**(사용자 실행). 우리 주문·Payment `WAITING_FOR_DEPOSIT`, 은행 `03`, 계좌 끝 `7858`, `dueDate=2026-12-15T23:01:16` | `WAITING_FOR_DEPOSIT` / `WAITING_FOR_DEPOSIT`(`VIRTUAL_ACCOUNT`, `approved_amount` NULL) / 2 / 계좌 행 id=3, `has_secret=1`, 두 시각 NULL | 통과 |
+| VE2-2 입금 전 취소 | CANCELED / CANCELED, 재고 복구 | 23:03:25 취소 요청(환불 계좌 없음) → **200** 약 1초. 우리 주문 `CANCELED`, 우리 Payment `CANCELED`, 응답 `virtualAccount=null` | `CANCELED` / `CANCELED`(`approved_amount` NULL) / **3**(복구) / `payment_cancel` id=3 `COMPLETED`, 항목 `CANCELED`, 계좌 행 두 시각 NULL. 토스 결제 조회(사용자): `status=CANCELED`, `approvedAt=null`, `balanceAmount=0`, `cancels[0]`: `cancelStatus=DONE`·`cancelAmount=1000`·`canceledAt=23:03:25`. `virtualAccount.dueDate`가 **취소 시각 23:03:25로 당겨짐**(발급 때 `2026-12-15T23:01:16`), `expired=true`, `refundStatus=NONE` → 취소 즉시 계좌가 닫힌 것으로 보임(F7). 우리 `due_date`는 발급 값 그대로지만 우리 주문 `CANCELED`라 입금 대사 대상이 아니어서 쓰이지 않음 | 통과 |
+| VE2-3 취소 뒤 웹훅 (Q5) | ? | **온다.** 취소 23:03:25 → 계좌 행 id=3 `check_requested_at=23:04:30.208` (약 65초 뒤). 서버 로그 23:04:30.211 `입금 웹훅 확인 요청 기록 ... status=CANCELED, transactionKey=txrd_...(토스 조회의 `cancels[0].transactionKey`와 같음), secretChecked=true`. 우리 로그는 헤더를 남기지 않아 `Retried-Count`는 모름 → 65초가 첫 전송 지연인지 재전송인지 미확인 | `CANCELED` / `CANCELED` / 3 / `check_requested_at` 찍힌 채 남음, `deposit_seen_at` NULL | Q5: 온다 |
+| VE2-4 취소된 계좌 입금 | 막힘 | 개발자센터 "입금처리" 버튼이 **비활성화**(눌리지 않음, 사용자 확인). 실제 은행 입금에서도 같다고 단정하지 않음(1절 P3). 토스 조회 `virtualAccount.expired=true`·`dueDate`=취소 시각과 일치 | `CANCELED` / `CANCELED` / 3 / 변화 없음 | 막힘(버튼 비활성) |
+| VE3-1 발급·입금 (14800) | 200 WAITING_FOR_DEPOSIT → 웹훅 → PAID | 승인 **200**(사용자 실행). 우리 주문·Payment `WAITING_FOR_DEPOSIT`, 은행 `11`, 계좌 끝 `5618`, `dueDate=2026-12-15T23:50:29`. 입금처리 → 23:52:30.474 웹훅 `status=DONE, secretChecked=true` | 23:52:49 `WAITING_FOR_DEPOSIT` / `WAITING_FOR_DEPOSIT` / 4 / 계좌 행 id=4, `has_secret=1`, `check_requested_at=23:52:30.470`, `deposit_seen_at` NULL → 대사 1회차: `deposit_seen_at=23:52:54.741`, `check_requested_at` 지워짐 → 23:57:55 이전 회차(6초 간격 관찰): `PAID` / `APPROVED`, `approved_amount=1000`, `failure_code` NULL / 4(그대로) | 통과 |
+| VE3-2 환불 계좌 없는 직접 취소 (Q2) | 4xx 거절 | **거절됨.** 본문 `{"code":"INVALID_REFUND_ACCOUNT_NUMBER","message":"잘못된 환불 계좌번호입니다."}`. **HTTP 400** (같은 멱등키로 다시 보내 확인, 00:06:50 KST, 같은 응답). "계좌 필요" 전용 코드가 아니라 "잘못된 계좌번호"로 옴. 우리 `TossPaymentClient`의 결과 모름 코드 목록(`CANCEL_UNKNOWN_RESULT_CODES`)에 없으므로 4xx면 명확한 거절로 분류됨 | `PAID` / `APPROVED` / 4 / `payment_cancel` 0행 (우리 서버를 거치지 않았으므로 변화 없음) | Q2: 거절 |
+| VE3-3① 우리 서버로 환불 계좌 없이 취소 | 400 REFUND_ACCOUNT_REQUIRED, 토스 호출 없음 | 00:09:04 **400** `PAYMENT_016` "입금된 가상계좌 결제를 취소하려면 환불받을 계좌가 필요합니다." | `PAID` / `APPROVED` / 4 / `payment_cancel` 0행 | 통과 |
+| VE3-3② 환불 계좌 넣은 취소 (Q3) | 200, 토스 결제 CANCELED? | 사용자 실행 → **200**, 우리 주문 `CANCELED`, 우리 Payment `CANCELED`. `payment_cancel` 생성 00:12:03.632 → 확정 00:12:05.350 (토스 왕복 약 1.7초). 우리 클라이언트는 **2xx + 본문 `status=CANCELED`일 때만** 성공으로 보므로(`TossPaymentClient.java:282`) **토스 취소 응답이 바로 토스 결제 `CANCELED`였음**(Q3: 환불 2일 뒤 진행과 별개로 결제 상태는 즉시 `CANCELED`). 취소 6.5초 뒤 00:12:11.892 웹훅 `status=CANCELED, secretChecked=true` → VE2-3과 같이 표시가 찍혀 남음 | `CANCELED` / `CANCELED` / **5**(복구) / `payment_cancel` id=4 `COMPLETED`, 항목 `CANCELED`, `check_requested_at=00:12:11.892`(남음), `deposit_seen_at=23:52:54.741`(남음) | 통과. 서버 로그에 환불 계좌번호 안 찍힘(사용자 확인) |
 | VE4-2 기한 직후 조회 | WAITING_FOR_DEPOSIT, 웹훅 없음 | | | |
 | VE4-3 기한 뒤 입금 (Q1) | 막힘? | | | |
 | VE4-4 기한 + 10분 대사 | FAILED + VIRTUAL_ACCOUNT_EXPIRED | | | |
