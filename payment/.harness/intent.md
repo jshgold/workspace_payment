@@ -181,7 +181,7 @@
 - **입금 대사:** 기존 대사(`PaymentReconciliationFacade`)의 세 번째 회차. 승인 → 취소 → 입금 순서로 한 스레드에서 돌고, 같은 `Pacer`를 쓴다(토스 조회 한도 분당 200건).
   - 대상: ① `check_requested_at` 있음 + 주문 `WAITING_FOR_DEPOSIT`·`PAID`·`FAILED` ② `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at` + 확정 대기 시간 경과 ③ `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at`이 없고 `due_date` + 여유 시간 경과(만료 판정)
     - ①에 `PAID`·`FAILED`를 넣는 이유: 아래 "알려진 한계" 두 경우를 발견하려면 조회해야 한다. 이 주문들은 웹훅이 와야만 대상이 되므로 정상 흐름에서는 조회가 늘지 않는다. (2026-12-14 변경: 처음에는 `WAITING_FOR_DEPOSIT`만이었다)
-    - `CANCELING`·`CANCELED` 등 다른 상태는 표시가 있어도 대상이 아니다. 우리 취소에도 웹훅이 온다면 취소마다 조회가 늘기 때문이다(토스 문서 미확인). 그런 표시는 지우지 않고 남는다.
+    - `CANCELING`·`CANCELED` 등 다른 상태는 표시가 있어도 대상이 아니다. 우리 취소에도 웹훅이 오므로(입금 전·후 취소 모두 본문 `status=CANCELED`, 수동 E2E VE2-3·VE3-3, 2026-12-14) 대상에 넣으면 취소마다 조회가 는다. 그런 표시는 지우지 않고 남는다.
   - `WAITING_FOR_DEPOSIT` 주문:
     - 조회 `DONE`: `deposit_seen_at`이 없으면 찍는다. 찍은 지 확정 대기 시간이 지났으면 `PAID`(Payment `APPROVED`).
     - 조회 `WAITING_FOR_DEPOSIT`: `deposit_seen_at`을 지운다. 만료 판정 대상이면 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
@@ -203,7 +203,13 @@
   - `FAILED`(만료) 주문에 조회 `DONE`(여유 10분을 넘겨 반영된 입금): 바꾸지 않고 `log.error`, 사람이 환불한다.
   - `PAID` 주문에 조회 `WAITING_FOR_DEPOSIT`(확정 대기 5분을 넘겨 온 은행 입금 취소): 바꾸지 않고 `log.error`, 사람이 처리한다.
   - 웹훅 서명 헤더(`tosspayments-webhook-signature`)를 검증하지 않는다.
-  - 기한 뒤 입금이 토스에서 막히는지, 입금된 가상계좌를 환불 계좌 없이 취소하면 거절되는지(거절 코드), 입금 후 취소 응답이 바로 토스 결제 `CANCELED`인지(토스 문서: 환불은 취소 요청 2일 뒤 진행)는 수동 E2E로 확인한다.
+  - 웹훅을 잃어버린 입금(토스 결제 `DONE`인데 우리 `check_requested_at` 없음)은 입금 대사의 만료 판정(`due_date` + 여유 10분) 때 처음 조회되고, 확정 대기 5분을 지나 우리 주문 `PAID`가 된다. 입금부터 최대 입금 기한 24시간 + 15분 늦는다. 고객 문의가 오면 그 주문의 `check_requested_at`을 DB에서 직접 찍어 다음 회차에 조회되게 한다(수동 대사 API는 대상 조건이 같아 이 주문을 고르지 않는다). (`VirtualAccountScenarioTest` V4, 2026-12-14)
+  - 우리 가상계좌 취소마다 웹훅 표시(`check_requested_at`)가 지워지지 않고 쌓인다. 조회는 늘지 않고 입금 대사 대상 쿼리가 읽는 행만 는다. 감당할 수 없을 만큼 늘면 다시 본다. (decisions.md "취소된 주문의 웹훅 표시")
+  - 수동 E2E로 확인한 토스 동작 (`docs/toss-manual-e2e-virtual-account.md`, 2026-12-15):
+    - 기한이 지나도 토스 결제는 `WAITING_FOR_DEPOSIT` 그대로이고 웹훅도 오지 않는다(`virtualAccount.expired`만 `true`). 만료는 우리 `due_date`로 판정한다.
+    - 기한 뒤 입금은 막힌다(테스트 환경 개발자센터 입금처리 기준. 실제 은행 입금은 미확인).
+    - 입금된 가상계좌를 환불 계좌 없이 취소하면 토스가 400 `INVALID_REFUND_ACCOUNT_NUMBER`로 거절한다(명확한 거절).
+    - 입금 후 취소 응답은 바로 토스 결제 `CANCELED`다. 토스 문서의 "환불은 2일 뒤"는 돈이 나가는 시점이고 결제 상태와는 별개다.
 
 ## 6. 하지 않는 것
 - 인증·인가, 회원 관리
@@ -215,37 +221,4 @@
 위 항목이 없어서 생기는 문제(예: 인증이 없어 누구나 남의 주문을 취소할 수 있음)는 이상 보고나 설계 검토에서 지적하지 않는다. 범위 밖인 것을 알고 정한 것이다.
 
 ## 7. 결정 기록
-phase 파일의 "시작 전에 정할 것"이나 설계 변경으로 정한 내용은 여기에 남긴다. 이유는 사용자가 쓴다.
-
-| 결정 | 선택 | 이유 | 시점 |
-|---|---|---|---|
-| 결제 재고 차감에 쓸 락 전략 | **비관적 락** (`PessimisticLockPaymentStateService`, 주문·상품 행 `SELECT ... FOR UPDATE`). 비교용 원자적 쿼리 구현(`AtomicUpdatePaymentStateService`)과 낙관적 락 비교 구현·`Product.@Version`은 제거 | (사용자 작성) | phase-03 → 정리: phase-05 5-1 (2026-11-29) |
-| 주문 범위 | 한 주문에 여러 상품 (최대 20개, 같은 상품 중복 불가). 결제·취소는 주문 전체 단위 | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| 주문 모델 | `order_item` 신설 (`unit_price` 저장, `uk_order_item_order_product`). 기존 `orders.product_id`·`quantity`는 Flyway로 이관 후 삭제 | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| 항목 상태 | `cancel_status` (`NOT_CANCELED` / `CANCELED`) 두 값을 지금 만든다. 진행 중·결과 모름은 주문 상태가 맡는다 | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| 부분 취소 | 5-3에서는 구현하지 않음. 이후 반드시 구현 (6절) | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| 일부 상품 재고 부족 | 주문 생성: 거절 + 주문할 수 없는 상품 전체 목록 응답. 결제 시작: 주문 전체 `FAILED` (전체 성공 또는 전체 실패) | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| `order_item` 이관 방식 | **V14 하나**로 생성·이관·`orders.product_id`/`quantity` 삭제 (선택 A). V14 적용 후 개발 순서 3~7번이 끝날 때까지 기존 통합 테스트가 깨진 상태를 감수하고, 마이그레이션은 전용 테스트(`OrderItemMigrationTest`)로 검증. 운영 방식(Expand → Migrate → Contract)은 `docs/order-item-expand-contract.md`에 기록만 | (사용자 작성) | phase-05 5-3 (2026-11-30) |
-| 가상계좌 상태 | 주문·Payment에 `WAITING_FOR_DEPOSIT` 추가. Payment에 `method`, 계좌 정보는 새 테이블 `payment_virtual_account`(Payment와 1:1) | (사용자 작성) | phase-05 5-4 결정 1 (2026-12-03) |
-| 가상계좌 재고·입금 기한 | 선차감 유지, 입금 기한 24시간 | (사용자 작성) | phase-05 5-4 결정 2 (2026-12-03) |
-| 입금 기한 만료 상태 | 주문·Payment `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`, 재고 복구. 기존 `EXPIRED`는 재사용하지 않음 | (사용자 작성) | phase-05 5-4 결정 3 (2026-12-03) |
-| 입금 기한 만료 판정 | `due_date` + 여유 10분 뒤 토스 조회로 판정. 기존 대사에 세 번째 회차로 합침. 만료 전 계좌 반납은 하지 않음(E2E 확인 후 재검토) | (사용자 작성) | phase-05 5-4 결정 4 (2026-12-03) |
-| 웹훅 처리 | 웹훅은 `secret` 비교 후 `check_requested_at`만 기록, 조회·전이는 입금 대사. 입금 확정 대기 5분(`deposit_seen_at`) | (사용자 작성) | phase-05 5-4 결정 5 (2026-12-03) |
-| 웹훅 재전송 멱등 | 수신 기록 테이블 없음. 등록 웹훅은 `DEPOSIT_CALLBACK` 하나 | (사용자 작성) | phase-05 5-4 결정 6 (2026-12-03) |
-| 입금 오류(은행 입금 취소) | `PAID → WAITING_FOR_DEPOSIT` 간선을 만들지 않음. 확정 대기를 넘긴 경우는 `log.error` + 사람 처리 | (사용자 작성) | phase-05 5-4 결정 7 (2026-12-03) |
-| 입금 전 취소 | 같은 `CANCELING` 사용, 무산 시 Payment 상태로 복귀, 성공 시 주문 `CANCELED`·Payment `WAITING_FOR_DEPOSIT → CANCELED`(카드와 같게). 입금 확인 중이면 409 | (사용자 작성) | phase-05 5-4 결정 8 (2026-12-03) |
-| `secret` 없는 주문의 웹훅 | 비교를 건너뛰고 대사 조회 결과로만 처리. 웹훅 서명 헤더 검증은 하지 않음 | (사용자 작성) | phase-05 5-4 결정 9 (2026-12-03) |
-| 입금 후 취소 환불 계좌 | 취소 요청에 받아 토스에 넘기기만, 저장하지 않음(저장·재사용은 나중 기능) | (사용자 작성) | phase-05 5-4 결정 10 (2026-12-03) |
-| 대사 조회 `WAITING_FOR_DEPOSIT` | phase-04 대사 구현 세부 ④(`log.error`만)에서 `→ WAITING_FOR_DEPOSIT` 전이 + 계좌 행 생성으로 변경 | (사용자 작성) | phase-05 5-4 (2026-12-03) |
-| `payment.method`를 아는 시점 | 승인 요청에 `method`를 필수로 받아 `REQUESTED` 생성 때 저장(선택 A). 토스 응답과 다르면 응답을 따르고 `log.error`. NULL 허용 후 응답으로 채우기(B)는 하지 않음 | (사용자 작성) | phase-05 5-4 구현 순서 제안 (2026-12-03) |
-| 가상계좌 승인 응답 | 승인 응답(`PaymentResponse`)에 `virtualAccount`(은행 코드, 계좌번호, 입금 기한)를 담는다. `secret`은 담지 않는다. 같은 키 재요청도 같은 계좌를 돌려준다. 카드는 null | (사용자 작성) | phase-05 5-4 3단계 (2026-12-04) |
-| 결제수단 불일치 처리 | 토스 응답을 따라 `payment.method`를 고치고 `log.error`만 남긴다. 실패로 돌려주지 않는다(토스 쪽 결제는 이미 처리됨). 응답 결제수단이 null이면 바꾸지 않는다 | (사용자 작성) | phase-05 5-4 3단계 (2026-12-04) |
-| 가상계좌 발급 후 반영 실패 | 카드와 같이 결과 모름으로 남기되 `approved_amount`는 기록하지 않는다(가상계좌의 승인 금액은 입금 확정 때 채움) | (사용자 작성) | phase-05 5-4 3단계 (2026-12-04) |
-| 웹훅 `secret` 불일치·대상 없음 응답 | 200 + `log.warn`, 찍지 않음(403 아님). 대상 없음은 없는 주문·카드 결제·계좌 발급 전 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
-| 웹훅이 보는 것 | 주문 상태·본문 `status`를 보지 않고 찍기만 한다(`PAID` 주문 포함). 대상 선택은 입금 대사 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
-| 웹훅 기록 방식 | 더티 체킹 대신 `check_requested_at` 한 컬럼 UPDATE 쿼리(`@DynamicUpdate` 아님). 주문 락 없음 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
-| 입금 대사 대상 범위 | 웹훅 표시가 있으면 `WAITING_FOR_DEPOSIT`뿐 아니라 `PAID`·`FAILED` 주문도 조회(A). `PAID`·`FAILED`는 상태를 바꾸지 않고 어긋나면 `log.error`만. `CANCELING`·`CANCELED` 등은 대상 아님. `WAITING_FOR_DEPOSIT`만 보는 B는 하지 않음 | (사용자 작성) | phase-05 5-4 6단계 (2026-12-14) |
-| 입금 전 취소의 입금 확인 중 검사 | 우리 취소 선점 트랜잭션에서 우리 계좌 행을 락 없이 읽어 `check_requested_at`·`deposit_seen_at`을 본다. 우리 웹훅 처리가 주문 락 없이 찍으므로 검사 직후 찍힌 요청은 놓칠 수 있다. 놓친 경우는 토스가 입금된 계좌의 환불 계좌 없는 취소를 거절하는 것에 기대고(수동 E2E 확인 대상), 토스가 거절하면 우리 주문은 `WAITING_FOR_DEPOSIT`으로 돌아가 입금 대사가 처리한다. 409 코드는 `DEPOSIT_CHECK_IN_PROGRESS` | (사용자 작성) | phase-05 5-4 7단계 (2026-12-14) |
-| 취소 대사에서 토스 결제 `WAITING_FOR_DEPOSIT` | 취소 대사의 토스 조회 결과가 `WAITING_FOR_DEPOSIT`이면 "취소 안 됨"으로 처리한다(토스 결제 `DONE`과 같음). 우리 주문이 돌아갈 곳은 우리 Payment 상태로 정한다. 취소 중 입금(토스 결제 `DONE`, 우리 Payment `WAITING_FOR_DEPOSIT`)이어도 우리 주문을 `PAID`가 아니라 `WAITING_FOR_DEPOSIT`으로 돌리고, 우리 주문 `PAID` 확정은 입금 대사가 한다 | (사용자 작성) | phase-05 5-4 7단계 (2026-12-14) |
-| 입금 후 취소에 환불 계좌가 없을 때 | 토스를 부르지 않고 400 `REFUND_ACCOUNT_REQUIRED`(`PAYMENT_016`). 시도로 기록하지 않음(우리 PaymentCancel 행 없음, 우리 주문 `PAID` 그대로). 주문 락 뒤 검사, 같은 키 재전송이 먼저 | (사용자 작성) | phase-05 5-4 8단계 (2026-12-14) |
-| 필요 없는 취소에 환불 계좌가 왔을 때 | 카드·입금 전 취소면 거절하지 않고 토스에 보내지 않음(무시) | (사용자 작성) | phase-05 5-4 8단계 (2026-12-14) |
+결정 기록(선택·이유·시점)은 [`.harness/decisions.md`](decisions.md)에 있다. 이 파일에는 지금 지켜야 할 규칙만 둔다.
