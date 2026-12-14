@@ -25,10 +25,10 @@
 ### 1-2. 시작 전에 해결할 것 (아직 준비되지 않음)
 | # | 할 일 | 상태 |
 |---|---|---|
-| P1 | **결제창 페이지가 가상계좌를 지원해야 한다.** 지금 `../front_payment/toss-test-checkout.html`은 `method: 'CARD'`만 있다. 가상계좌(`VIRTUAL_ACCOUNT`, `virtualAccount.validHours`)를 고를 수 있게 바꿔야 한다. 이 파일은 프로젝트 루트 바깥이라 사용자가 고치거나 Claude에게 수정을 승인한다 | 미해결 |
+| P1 | **결제창 페이지가 가상계좌를 지원해야 한다.** `../front_payment/toss-test-checkout.html`에 결제수단 선택(`CARD`/`VIRTUAL_ACCOUNT`), `validHours` 입력(기본 24, 1~2160), curl `method` 포함, 가상계좌 성공 화면 "결제 완료 아님" 표시가 추가됐다(front_payment 담당 agent, 2026-12-14. 현재 동작은 `../front_payment/CLAUDE.md` 2절) | 해결 (2026-12-14) |
 | P2 | **토스가 로컬 서버로 웹훅을 보낼 수 있어야 한다.** 터널(ngrok 등)로 `http://localhost:8080`을 외부 주소로 열고, 개발자센터 웹훅에 `{터널 주소}/api/webhooks/toss/deposit-callback`을 `DEPOSIT_CALLBACK` 하나만 등록한다(`PAYMENT_STATUS_CHANGED`는 등록하지 않음, 결정 6) | 미해결 |
 | P3 | **테스트 환경에서 입금하는 방법을 토스 문서로 확인한다.** 기억에 의존하지 않는다. 확인한 방법(개발자센터 화면 또는 API)과 문서 위치를 여기에 적는다 | 미확인 |
-| P4 | 입금 기한 만료(VE4)를 기다릴 수 있게 결제창의 `validHours`를 짧게(예: 1시간) 줄 수 있는지 확인한다. 우리 서버는 토스 응답의 `dueDate`를 저장하므로 서버 설정은 바꿀 필요가 없다 | 미확인 |
+| P4 | 입금 기한 만료(VE4)를 기다릴 수 있게 결제창의 `validHours`를 짧게(예: 1시간) 줄 수 있는지 확인한다. 우리 서버는 토스 응답의 `dueDate`를 저장하므로 서버 설정은 바꿀 필요가 없다 | 결제창이 1~2160을 받는다(front_payment CLAUDE.md 2절). 토스 문서 출처는 front agent 보고에서 확인 필요 |
 
 ### 1-3. 이 문서에서 쓰는 설정값
 - 입금 대사: 1분마다 실행(승인 → 취소 → 입금 회차 순), 입금 확정 대기 5분, 만료 여유 10분 (`application.yaml`)
