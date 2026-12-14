@@ -213,10 +213,26 @@ public class Payment {
         this.failureCode = ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name();
     }
 
-    /** 승인된 결제의 취소가 확정됐다. */
+    /** 취소가 확정됐다. {@code APPROVED → CANCELED}, {@code WAITING_FOR_DEPOSIT → CANCELED}(입금 전 취소, 5-4). */
     public void cancel() {
-        assertStatus(PaymentStatus.APPROVED, "취소 처리할 수 없는 결제 상태입니다.");
+        if (this.status != PaymentStatus.APPROVED && this.status != PaymentStatus.WAITING_FOR_DEPOSIT) {
+            throw new IllegalStateException("취소 처리할 수 없는 결제 상태입니다. 현재 상태: " + this.status);
+        }
         this.status = PaymentStatus.CANCELED;
+    }
+
+    /**
+     * 취소가 무산됐을 때 주문을 입금 대기로 돌려야 하는지. 주문은 어디서 취소를 시작했는지 기억하지 않으므로 Payment 상태로 정한다.
+     * {@code WAITING_FOR_DEPOSIT}이면 입금 대기, {@code APPROVED}면 결제 완료로 돌아간다. (intent 5절, 5-4)
+     *
+     * @throws IllegalStateException 취소가 진행될 수 없는 결제 상태
+     */
+    public boolean returnsToWaitingForDepositWhenCancelFails() {
+        return switch (this.status) {
+            case WAITING_FOR_DEPOSIT -> true;
+            case APPROVED -> false;
+            default -> throw new IllegalStateException("취소가 진행될 수 없는 결제 상태입니다. 현재 상태: " + this.status);
+        };
     }
 
     /** 승인 대사의 대상인 시도인지. (요청 중에 서버가 죽었거나, 결과 모름) */

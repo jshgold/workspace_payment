@@ -215,9 +215,14 @@ public class Order {
         this.status = OrderStatus.FAILED;
     }
 
-    /** PG 취소 호출 전에 주문을 선점한다. 결제 완료(PAID) 주문만 취소할 수 있다. */
+    /**
+     * PG 취소 호출 전에 주문을 선점한다. {@code PAID → CANCELING}, {@code WAITING_FOR_DEPOSIT → CANCELING}(입금 전 취소, 5-4).
+     * 무산되면 어디로 돌아갈지는 주문이 기억하지 않고 Payment 상태로 정한다. (intent 5절)
+     */
     public void startCanceling() {
-        assertStatus(OrderStatus.PAID, "결제 취소를 시작할 수 없는 주문 상태입니다.");
+        if (this.status != OrderStatus.PAID && this.status != OrderStatus.WAITING_FOR_DEPOSIT) {
+            throw new IllegalStateException("결제 취소를 시작할 수 없는 주문 상태입니다. 현재 상태: " + this.status);
+        }
         this.status = OrderStatus.CANCELING;
     }
 
@@ -240,6 +245,15 @@ public class Order {
     public void revertToPaid() {
         assertStatus(OrderStatus.CANCELING, "결제 완료로 되돌릴 수 없는 주문 상태입니다.");
         this.status = OrderStatus.PAID;
+    }
+
+    /**
+     * 입금 전 취소를 PG가 명확히 거절했다. {@code CANCELING → WAITING_FOR_DEPOSIT}. (5-4)
+     * {@link #revertToPaid()}와 같은 예외 간선이다. 호출하는 쪽이 Payment가 {@code WAITING_FOR_DEPOSIT}일 때 고른다.
+     */
+    public void revertToWaitingForDeposit() {
+        assertStatus(OrderStatus.CANCELING, "입금 대기로 되돌릴 수 없는 주문 상태입니다.");
+        this.status = OrderStatus.WAITING_FOR_DEPOSIT;
     }
 
     /** 결제를 시작하지 않은 채 버려진 주문을 만료한다. 재고를 쥐고 있지 않으므로 재고는 건드리지 않는다. (4-4) */
@@ -295,6 +309,15 @@ public class Order {
     public void confirmCancelNotAppliedByReconciliation() {
         assertAwaitingCancelReconciliation();
         this.status = OrderStatus.PAID;
+    }
+
+    /**
+     * 대사: 입금 전 취소가 되지 않았음이 확인됐다. {@code CANCELING | CANCEL_UNKNOWN → WAITING_FOR_DEPOSIT}. (5-4)
+     * 호출하는 쪽이 Payment가 {@code WAITING_FOR_DEPOSIT}일 때 고른다. 재고는 쥔 채로 둔다.
+     */
+    public void confirmCancelNotAppliedBeforeDepositByReconciliation() {
+        assertAwaitingCancelReconciliation();
+        this.status = OrderStatus.WAITING_FOR_DEPOSIT;
     }
 
     /**

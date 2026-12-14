@@ -339,6 +339,13 @@ class OrderTest {
         assertThatThrownBy(paid::markCancelUnknown).isInstanceOf(IllegalStateException.class);
     }
 
+    private Order waitingForDepositOrder() {
+        Order order = pendingOrder();
+        order.startPaying();
+        order.markWaitingForDeposit();
+        return order;
+    }
+
     private Order paidOrder() {
         Order order = pendingOrder();
         order.startPaying();
@@ -640,6 +647,67 @@ class OrderTest {
         assertThat(order.getStatus()).isEqualTo(OrderStatus.FAILED);
         assertThatThrownBy(order::startPaying).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(order::confirmDeposit).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소: WAITING_FOR_DEPOSIT → CANCELING → CANCELED, 전 항목 CANCELED (5-4)")
+    void cancelBeforeDeposit() {
+        // given
+        Order order = waitingForDepositOrder();
+
+        // when
+        order.startCanceling();
+        OrderStatus afterStart = order.getStatus();
+        order.markCanceled();
+
+        // then
+        assertThat(afterStart).isEqualTo(OrderStatus.CANCELING);
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(order.getItems()).extracting(OrderItem::getCancelStatus).containsOnly(OrderItemCancelStatus.CANCELED);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소 무산: CANCELING은 PG 거절로, CANCELING·CANCEL_UNKNOWN은 대사로 WAITING_FOR_DEPOSIT에 돌아가고 다시 취소를 시작할 수 있다. 항목은 NOT_CANCELED 그대로")
+    void cancelBeforeDepositReturnsToWaiting() {
+        // given
+        Order declined = waitingForDepositOrder();
+        declined.startCanceling();
+        Order agedCanceling = waitingForDepositOrder();
+        agedCanceling.startCanceling();
+        Order unknown = waitingForDepositOrder();
+        unknown.startCanceling();
+        unknown.markCancelUnknown();
+
+        // when
+        declined.revertToWaitingForDeposit();
+        agedCanceling.confirmCancelNotAppliedBeforeDepositByReconciliation();
+        unknown.confirmCancelNotAppliedBeforeDepositByReconciliation();
+
+        // then
+        for (Order order : List.of(declined, agedCanceling, unknown)) {
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(order.getItems()).extracting(OrderItem::getCancelStatus).containsOnly(OrderItemCancelStatus.NOT_CANCELED);
+        }
+        declined.startCanceling();
+        assertThat(declined.getStatus()).isEqualTo(OrderStatus.CANCELING);
+    }
+
+    @Test
+    @DisplayName("입금 대기로 되돌리기는 CANCELING(거절)·CANCELING|CANCEL_UNKNOWN(대사)에서만 된다. CANCEL_UNKNOWN은 거절 경로로, WAITING_FOR_DEPOSIT·PAID는 어느 경로로도 안 된다")
+    void returnToWaitingRejectsOtherStates() {
+        // given
+        Order waiting = waitingForDepositOrder();
+        Order paid = paidOrder();
+        Order unknown = waitingForDepositOrder();
+        unknown.startCanceling();
+        unknown.markCancelUnknown();
+
+        // when // then
+        assertThatThrownBy(waiting::revertToWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::revertToWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(unknown::revertToWaitingForDeposit).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(waiting::confirmCancelNotAppliedBeforeDepositByReconciliation).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(paid::confirmCancelNotAppliedBeforeDepositByReconciliation).isInstanceOf(IllegalStateException.class);
     }
 
     @Test

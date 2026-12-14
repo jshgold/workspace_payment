@@ -115,6 +115,13 @@ public class PaymentVirtualAccount {
     }
 
     /**
+     * 입금 확인 중인지. 웹훅이 확인을 요청했거나 입금 대사가 {@code DONE}을 봤다. 이때 입금 전 취소는 409로 거절한다. (5-4 결정 8)
+     */
+    public boolean isDepositBeingChecked() {
+        return checkRequestedAt != null || depositSeenAt != null;
+    }
+
+    /**
      * 웹훅 본문의 {@code secret}이 승인 응답으로 받은 값과 같은지 본다. (F2)
      * 저장된 값이 없으면(승인 응답을 놓친 주문) 비교할 수 없으므로 통과시킨다.
      * 위조 웹훅이 통과해도 확인 요청만 찍히고 상태는 대사 조회 결과로만 바뀐다. (결정 9)

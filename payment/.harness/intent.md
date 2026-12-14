@@ -241,3 +241,5 @@ phase 파일의 "시작 전에 정할 것"이나 설계 변경으로 정한 내�
 | 웹훅이 보는 것 | 주문 상태·본문 `status`를 보지 않고 찍기만 한다(`PAID` 주문 포함). 대상 선택은 입금 대사 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
 | 웹훅 기록 방식 | 더티 체킹 대신 `check_requested_at` 한 컬럼 UPDATE 쿼리(`@DynamicUpdate` 아님). 주문 락 없음 | (사용자 작성) | phase-05 5-4 5단계 (2026-12-12) |
 | 입금 대사 대상 범위 | 웹훅 표시가 있으면 `WAITING_FOR_DEPOSIT`뿐 아니라 `PAID`·`FAILED` 주문도 조회(A). `PAID`·`FAILED`는 상태를 바꾸지 않고 어긋나면 `log.error`만. `CANCELING`·`CANCELED` 등은 대상 아님. `WAITING_FOR_DEPOSIT`만 보는 B는 하지 않음 | (사용자 작성) | phase-05 5-4 6단계 (2026-12-14) |
+| 입금 전 취소의 입금 확인 중 검사 | 취소 선점 트랜잭션에서 계좌 행을 락 없이 읽어 `check_requested_at`·`deposit_seen_at`을 본다(웹훅이 주문 락 없이 찍으므로 검사 직후 찍힌 요청은 놓칠 수 있음). 놓친 경우는 토스가 입금된 계좌의 환불 계좌 없는 취소를 거절하는 것에 기대고(수동 E2E 확인 대상), 거절되면 `WAITING_FOR_DEPOSIT`으로 돌아가 입금 대사가 처리. 409 코드는 `DEPOSIT_CHECK_IN_PROGRESS` | (사용자 작성) | phase-05 5-4 7단계 (2026-12-14) |
+| 취소 대사 조회 `WAITING_FOR_DEPOSIT` | "취소 안 됨"으로 처리(`DONE`과 같음), 돌아갈 곳은 Payment 상태. 취소 중 입금(조회 `DONE`, Payment `WAITING_FOR_DEPOSIT`)도 `PAID`가 아니라 `WAITING_FOR_DEPOSIT`으로 돌리고 확정은 입금 대사 | (사용자 작성) | phase-05 5-4 7단계 (2026-12-14) |

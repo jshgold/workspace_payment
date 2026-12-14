@@ -46,6 +46,7 @@ import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -108,6 +109,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
     @AfterEach
     void cleanUp() {
         paymentCancelRepository.deleteAllInBatch();
+        jdbcTemplate.update("DELETE FROM payment_virtual_account");
         paymentRepository.deleteAllInBatch();
         jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
@@ -564,6 +566,193 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(approved + errors.size()).isEqualTo(5);
         assertThat(finalStock).isGreaterThanOrEqualTo(0);
         assertThat(approved * 1 + finalStock).as("취소로 돌아온 재고 5 = 성공 승인 × 수량 + 최종 재고").isEqualTo(5);
+    }
+
+    // ---- 입금 전 취소 (phase-05 5-4 7단계) ----
+    // 조건: 상품 1 × 재고 5, 수량 2, 가상계좌 발급 후 재고 3. 주문·결제 WAITING_FOR_DEPOSIT
+
+    @Test
+    @DisplayName("입금 전 취소 성공: WAITING_FOR_DEPOSIT 주문을 취소하면 PG 취소 1번, 주문 CANCELED, 결제 WAITING_FOR_DEPOSIT → CANCELED, 취소 시도 COMPLETED, 재고 5로 복구, 같은 키 재전송은 같은 결과이고 PG를 다시 부르지 않는다")
+    void cancelBeforeDeposit() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        PaymentResponse issued = issueVirtualAccount(order);
+        assertThat(stock(product)).isEqualTo(3);
+
+        // when
+        PaymentResponse canceled = cancelFacade.cancel(order.getId(), "k1", REASON);
+        PaymentResponse resent = cancelFacade.cancel(order.getId(), "k1", REASON);
+
+        // then
+        assertThat(canceled.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(canceled.paymentStatus()).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.COMPLETED);
+        assertThat(stock(product)).isEqualTo(5);
+        assertThat(resent).isEqualTo(canceled);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        assertThat(fakePaymentClient.canceledTransactionIds()).containsExactly(issued.paymentKey());
+    }
+
+    @Test
+    @DisplayName("입금 전 취소 거절: PG가 거절하면 주문은 PAID가 아니라 WAITING_FOR_DEPOSIT으로 돌아가고(결제 상태로 복귀), 결제 WAITING_FOR_DEPOSIT, 취소 시도 FAILED(PAYMENT_CANCEL_DECLINED), 재고 3. 같은 키는 같은 거절, 새 키는 새 시도로 CANCELED")
+    void cancelBeforeDepositDeclinedReturnsToWaiting() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        fakePaymentClient.willFailCancel();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(thrown).isInstanceOf(PaymentCancelDeclinedException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertFailedAttempt(order, ErrorCode.PAYMENT_CANCEL_DECLINED);
+        assertThat(stock(product)).isEqualTo(3);
+
+        // when: 같은 키 재전송, 새 키 재시도
+        Throwable resent = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+        fakePaymentClient.willCancel();
+        PaymentResponse retried = cancelFacade.cancel(order.getId(), "k2", "재시도");
+
+        // then
+        assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_CANCEL_DECLINED);
+        assertThat(retried.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(fakePaymentClient.cancelCallCount()).as("거절 1번 + 새 키 1번. 같은 키 재전송은 PG를 부르지 않는다").isEqualTo(2);
+        assertThat(stock(product)).isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소 연결 실패: 요청이 PG에 닿지 않으면 주문 WAITING_FOR_DEPOSIT으로 돌아가고, 결제 WAITING_FOR_DEPOSIT, 취소 시도 FAILED(PAYMENT_CANCEL_GATEWAY_ERROR), 재고 3")
+    void cancelBeforeDepositConnectionFailedReturnsToWaiting() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        fakePaymentClient.willFailCancelConnection();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertFailedAttempt(order, ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
+        assertThat(stock(product)).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소 결과 모름: 타임아웃이면 주문 CANCEL_UNKNOWN, 결제 WAITING_FOR_DEPOSIT, 취소 시도 UNKNOWN, 재고 3, 같은 키·새 키 모두 '처리 중'이고 PG를 다시 부르지 않는다")
+    void cancelBeforeDepositTimeoutBecomesCancelUnknown() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        fakePaymentClient.willTimeoutCancel();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+        Throwable sameKey = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+        Throwable newKey = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k2", REASON));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.PAYMENT_CANCEL_UNKNOWN);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCEL_UNKNOWN);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.UNKNOWN);
+        assertThat(stock(product)).isEqualTo(3);
+        assertThat(errorCode(sameKey)).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS);
+        assertThat(errorCode(newKey)).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS);
+        assertThat(fakePaymentClient.cancelCallCount()).as("첫 호출 + 같은 PG 멱등키로 재시도 1번(4-5)").isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소 반영 실패: PG 취소 성공 후 completeCancel이 실패하면 주문 CANCELING, 결제 WAITING_FOR_DEPOSIT, 취소 시도 REQUESTED, 재고 3으로 남아 대사 대상이 된다")
+    void cancelBeforeDepositCompleteFailureStaysCanceling() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        PaymentCancelStateService failingComplete = mock(PaymentCancelStateService.class, delegatesTo(cancelStateService));
+        doThrow(new IllegalStateException("취소 반영 실패 (테스트)")).when(failingComplete).completeCancel(any());
+        PaymentCancelFacade facade = new PaymentCancelFacade(failingComplete, fakePaymentClient);
+
+        // when
+        Throwable thrown = catchThrowable(() -> facade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(thrown).isInstanceOf(IllegalStateException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELING);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.REQUESTED);
+        assertThat(stock(product)).isEqualTo(3);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+    }
+
+    @ParameterizedTest(name = "[{index}] {0} 있음")
+    @ValueSource(strings = {"check_requested_at", "deposit_seen_at"})
+    @DisplayName("입금 확인 중(웹훅 확인 요청 또는 입금 대사가 DONE을 봄)인 WAITING_FOR_DEPOSIT 주문에 새 키로 취소하면 409 DEPOSIT_CHECK_IN_PROGRESS, PG 취소 0번, 시도 기록 없음, 주문·결제 WAITING_FOR_DEPOSIT, 재고 3 그대로")
+    void cancelWhileDepositCheckingIsRejected(String column) {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        markVirtualAccount(order, column);
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.DEPOSIT_CHECK_IN_PROGRESS);
+        assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        assertThat(attempts(order)).as("상태가 바뀌지 않는 거절은 시도로 기록하지 않는다").isEmpty();
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(stock(product)).isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소가 거절된 뒤 웹훅 확인 요청이 찍혀도, 같은 키 재전송은 409 입금 확인 중이 아니라 저장된 결과(PAYMENT_CANCEL_DECLINED)를 받는다. 재전송 판정이 상태 판정보다 먼저다")
+    void sameKeyAfterDeclineIsReplayedEvenWhileDepositChecking() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        fakePaymentClient.willFailCancel();
+        catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+        markVirtualAccount(order, "check_requested_at");
+
+        // when
+        Throwable resent = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_CANCEL_DECLINED);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        assertThat(attempts(order)).hasSize(1);
+    }
+
+    /** 가상계좌 발급까지 실제 흐름으로 진행한다. 준비가 끝나면 가짜 PG를 초기화해 호출 횟수는 취소가 부른 것만 센다. */
+    private PaymentResponse issueVirtualAccount(Order order) {
+        fakePaymentClient.willIssueVirtualAccount();
+        PaymentResponse issued = approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
+                "payment-key-" + order.getId(), PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(issued.orderStatus()).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        fakePaymentClient.reset();
+        return issued;
+    }
+
+    /** 입금 확인 표시(웹훅 확인 요청 또는 입금 대사가 DONE을 본 시각)를 찍는다. */
+    private void markVirtualAccount(Order order, String column) {
+        Long paymentId = paymentRepository.findByOrderId(order.getId()).orElseThrow().getId();
+        int updated = jdbcTemplate.update("UPDATE payment_virtual_account SET " + column + " = NOW(6) WHERE payment_id = ?", paymentId);
+        assertThat(updated).as("준비 확인").isEqualTo(1);
     }
 
     /** 실제 흐름으로 주문을 원하는 상태로 만든다. (상품 1 × 수량 2) */

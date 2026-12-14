@@ -21,7 +21,8 @@ import org.springframework.stereotype.Component;
  * 반드시 호출하는 쪽의 트랜잭션 안에서 쓴다.
  * <ul>
  *   <li>같은 키의 재전송: 저장된 시도의 상태로 답한다. (replay) 내용(주문, 사유)이 다르면 거절한다.</li>
- *   <li>다른 키인데 주문이 PAID가 아님: 주문 상태로 답한다. 시도가 아니므로 기록하지 않는다.</li>
+ *   <li>다른 키인데 주문이 PAID·WAITING_FOR_DEPOSIT이 아님: 주문 상태로 답한다. 시도가 아니므로 기록하지 않는다.</li>
+ *   <li>다른 키인데 입금 전 취소가 입금 확인 중: 409 입금 확인 중. 시도가 아니므로 기록하지 않는다. (5-4)</li>
  * </ul>
  * 상태 선점은 PG 중복 호출을 막고, 멱등키는 재시도와 새 요청을 구분해 replay와 이상 감지를 맡는다.
  */
@@ -41,19 +42,31 @@ class PaymentCancelReplayer {
     }
 
     /**
-     * 주문이 PAID가 아닐 때 호출한다. {@code order}는 락으로 읽은 최신 상태여야 한다.
+     * 주문이 취소를 시작할 수 없는 상태(PAID·WAITING_FOR_DEPOSIT이 아님)일 때 호출한다. {@code order}는 락으로 읽은 최신 상태여야 한다.
      * 키 조회와 주문 락 사이에 같은 키의 시도가 커밋됐을 수 있으므로 잠금 읽기로 한 번 더 확인한다.
      */
     StartCancelResult rejectNotPaid(Order order, StartCancelCommand command) {
-        Optional<PaymentCancel> existing = paymentCancelRepository.findByIdempotencyKeyForShare(command.idempotencyKey());
-        if (existing.isPresent()) {
-            return replay(existing.get(), command);
-        }
-        throw new BusinessException(switch (order.getStatus()) {
+        return replayLockedOrReject(command, switch (order.getStatus()) {
             case CANCELING, CANCEL_UNKNOWN, CANCEL_REVIEW -> ErrorCode.PAYMENT_IN_PROGRESS;
             case CANCELED -> ErrorCode.ORDER_ALREADY_CANCELED;
             default -> ErrorCode.ORDER_NOT_CANCELABLE;
         });
+    }
+
+    /**
+     * 입금 전 취소인데 입금 확인 중이다. 시도가 아니므로 기록하지 않고 409로 거절한다. (5-4 결정 8)
+     * {@link #rejectNotPaid}와 같은 이유로 잠금 읽기로 같은 키를 한 번 더 확인한다.
+     */
+    StartCancelResult rejectWhileDepositChecking(StartCancelCommand command) {
+        return replayLockedOrReject(command, ErrorCode.DEPOSIT_CHECK_IN_PROGRESS);
+    }
+
+    private StartCancelResult replayLockedOrReject(StartCancelCommand command, ErrorCode rejection) {
+        Optional<PaymentCancel> existing = paymentCancelRepository.findByIdempotencyKeyForShare(command.idempotencyKey());
+        if (existing.isPresent()) {
+            return replay(existing.get(), command);
+        }
+        throw new BusinessException(rejection);
     }
 
     private StartCancelResult replay(PaymentCancel attempt, StartCancelCommand command) {
