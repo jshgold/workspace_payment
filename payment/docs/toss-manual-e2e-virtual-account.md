@@ -186,16 +186,20 @@ curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_3}/payments/cancel \
 
 실행하면서 채웁니다. 시크릿 키, `Authorization` 헤더, 웹훅 `secret` 값, 계좌번호 전체, 예금주는 남기지 않습니다.
 
-**실행 일시:**
-**ID:**
+**실행 일시:** 2026-12-14 21:10 ~
+**준비 확인:** 21:10 ngrok 터널 → `localhost:8080` 연결. 터널 주소로 가짜 웹훅(`orderId=e2e-tunnel-check`)을 보내 200 + `log.warn`("대상 계좌가 없다")을 확인했다(상태 변화 없음)
+**ID (VE1 다시):** ORDER_ID=14798 / ORDER_NO=01a2748a-9c3f-798c-8ee6-b414cb2e6804 (21:32:50 생성) / PAYMENT_KEY=tviva261214o4Y0gg7qR15eu / PAYMENT_ID=14797
+**ID (VE1 첫 시도, 웹훅 유실):** PRODUCT_ID=2112 / ORDER_ID=14797 / ORDER_NO=01a27475-e568-73f8-ab8f-3bf67e33b1ea / PAYMENT_KEY=tviva261214QXmKcBdfd1l6S / PAYMENT_ID=14796
 
 | 단계 | 기대 | 실제 (응답 코드, 주요 필드) | DB 상태 (우리 주문 / 우리 Payment / 재고 / 계좌 행) | 결과 |
 |---|---|---|---|---|
-| VE1-2 발급 | 200, WAITING_FOR_DEPOSIT, 계좌 | | | |
-| VE1-3 조회 (Q4) | virtualAccount 있음 | | | |
-| VE1-4 입금 → 웹훅 | check_requested_at 찍힘 | | | |
-| VE1-5 대사 1회차 | deposit_seen_at 찍힘 | | | |
-| VE1-6 5분 뒤 대사 | PAID / APPROVED | | | |
+| VE1-2 발급 | 200, WAITING_FOR_DEPOSIT, 계좌 | 21:17:12 **200**. 우리 주문·Payment `WAITING_FOR_DEPOSIT`, `virtualAccount`: 은행 `88`, 계좌 끝 `3446`, `dueDate=2026-12-15T21:16:28`(결제창 인증 21:16:28 + `validHours` 24). 응답에 `secret` 없음 | `WAITING_FOR_DEPOSIT` / `WAITING_FOR_DEPOSIT`(`method=VIRTUAL_ACCOUNT`, `approved_amount` NULL) / 4 / 계좌 행 1개, `has_secret=1`, `due_date` 응답과 같음, 두 시각 컬럼 NULL | 통과 |
+| VE1-2 발급 (14798) | 200, WAITING_FOR_DEPOSIT, 계좌 | 승인 **200**(사용자 실행). 우리 주문·Payment `WAITING_FOR_DEPOSIT`, 은행 `06`, 계좌 끝 `6695`, `dueDate=2026-12-15T21:34:08` | `WAITING_FOR_DEPOSIT` / `WAITING_FOR_DEPOSIT`(`VIRTUAL_ACCOUNT`, `approved_amount` NULL) / 3 / 계좌 행 id=2, `has_secret=1`, 두 시각 NULL | 통과 |
+| VE1-3 조회 (Q4) | virtualAccount 있음 | 21:2x **200**. 토스 결제 `WAITING_FOR_DEPOSIT`, `method=가상계좌`, `totalAmount=1000`, `virtualAccount`에 `bankCode=88`·`accountNumber`(끝 `3446`)·`dueDate=2026-12-15T21:16:28+09:00` 있음. `virtualAccount.secret` 필드는 없음. **최상위 `secret`은 null이 아님**(토스 문서 "조회 때는 null"(F3)과 다름, 승인 때 저장한 값과 같은지 확인 중) | 변화 없음 | Q4 통과 |
+| VE1-4 입금 → 웹훅 | check_requested_at 찍힘 | 21:25:51 개발자센터 "입금처리". **1차: 웹훅 URL을 경로 없이 도메인만 등록한 실수**로 21:27:24 `POST /` → 우리 서버 404. 그 요청 본문: `{createdAt: "2026-12-14T21:25:51.000000"(오프셋 없음, 소수 6자리), secret, orderId: ORDER_NO, status: "DONE", transactionKey: "txrd_..."}` → `DepositCallbackRequest` 5필드와 일치. `secret`은 SHA-256 앞 12자리·길이로 비교해 우리 저장값과 같음. 헤더 `User-Agent: tosspayments`, `Tosspayments-Webhook-Transmission-Retried-Count: 1`, `...-Transmission-Time`. 21:31:22 재전송 2회째(헤더 `Retried-Count: 2`)는 **URL을 고친 뒤인데도 `POST /`**로 옴 → 진행 중인 재전송은 처음 URL로 가는 것으로 보임. 간격 1분·4분은 문서(1, 4, 16, 64, 256, 1024, 4096분)와 같음. 개발자센터 전송 기록에 문서의 "다시 시도" 버튼이 없었음(사용자 확인). → 웹훅 경로는 새 주문(14798)으로 다시 확인 | 우리 주문 `WAITING_FOR_DEPOSIT`, 계좌 행 두 시각 NULL | 14797은 웹훅 유실 |
+| VE1-4 입금 → 웹훅 (14798) | check_requested_at 찍힘 | 21:36:42 입금처리 → **같은 초에** `POST /api/webhooks/toss/deposit-callback` **200**, 헤더 `Retried-Count: 0`(첫 전송). 로그 `입금 웹훅 확인 요청 기록 ... status=DONE, secretChecked=true`. 1분 넘게 지켜본 동안 1번만 옴 | `check_requested_at=21:36:42.424` (대사 전), 우리 주문 `WAITING_FOR_DEPOSIT` | 통과 |
+| VE1-5 대사 1회차 | deposit_seen_at 찍힘 | 21:36:48 입금 대사 회차 `대상=1, 확정=0, 건너뜀=1`(표시 컬럼 변경은 건너뜀으로 셈), 소요 478ms(토스 조회 1건) | 우리 주문 `WAITING_FOR_DEPOSIT`, `check_requested_at` NULL로 지워짐, `deposit_seen_at=21:36:48.681` | 통과 |
+| VE1-6 5분 뒤 대사 (14798) | PAID / APPROVED | 21:40:48 회차 `대상=0`(4분 경과, 아직 대기). **21:41:49 회차 `대상=1, 확정=1`**(`deposit_seen_at` + 5분 1초), 소요 525ms. 같은 시각 `[결제 완료 알림] orderId=14798, amount=1000`. 이후 회차 `대상=0` | `PAID`(21:41:49) / `APPROVED`, `approved_amount=1000`, `failure_code` NULL / 3(그대로) / `deposit_seen_at` 남아 있음 | 통과 |
 | VE2-2 입금 전 취소 | CANCELED / CANCELED, 재고 복구 | | | |
 | VE2-3 취소 뒤 웹훅 (Q5) | ? | | | |
 | VE2-4 취소된 계좌 입금 | 막힘 | | | |
