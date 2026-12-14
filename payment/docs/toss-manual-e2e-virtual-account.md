@@ -1,0 +1,193 @@
+# 토스 가상계좌 수동 E2E (phase-05 5-4 9단계)
+
+실제 토스 테스트 환경에서 가상계좌 흐름(발급 → 입금 → 웹훅 → 대사 → 취소·만료)을 끝까지 돌려 봅니다. 가짜 PG와 토스 문서만으로는 확인하지 못한 토스 동작을 여기서 확인합니다.
+카드 E2E(`docs/toss-manual-e2e.md`, phase-04 4-6)와는 다른 문서입니다. 공통 준비(서버 실행, 셸 변수, DB 접속)만 그 문서 1절을 참조합니다.
+자동 시나리오 테스트(`VirtualAccountScenarioTest` V1~V4)는 가짜 PG로 이미 통과했습니다. 이 문서는 사람이 직접 실행합니다.
+
+## 0. 이 문서로 확인할 것
+
+| # | 확인할 것 | 시나리오 | 결과에 따라 바뀌는 것 | 미뤄 둔 곳 |
+|---|---|---|---|---|
+| Q1 | 입금 기한이 지난 계좌에 입금하면 토스가 막는가 | VE4 | 막히지 않으면 결정 4의 C(만료 전 토스 취소로 계좌 반납)를 다시 연다 | 결정 4 |
+| Q2 | 입금된 가상계좌를 환불 계좌 없이 취소하면 토스가 거절하는가, 거절 코드는 무엇인가 | VE3-2 | 거절하지 않으면 "입금 확인 중 검사를 지나친 입금 전 취소"의 안전망이 없다(decisions.md "입금 전 취소의 입금 확인 중 검사") | 결정 8, 7단계 |
+| Q3 | 입금 후 취소 응답이 바로 토스 결제 `CANCELED`인가 (토스 문서: 환불은 취소 요청 2일 뒤 진행) | VE3-3 | `CANCELED`가 아니면 우리 취소 결과 분류가 맞지 않는다 | 결정 10 |
+| Q4 | 토스 결제 조회 응답에 `virtualAccount`(은행, 계좌번호, 입금 기한)가 오는가 | VE1-3 | 오지 않으면 승인 응답을 놓친 주문을 대사가 `WAITING_FOR_DEPOSIT`으로 바꿀 수 없다(지금은 `log.error` 후 건너뜀) | 결정 9, 4단계 |
+| Q5 | 우리가 가상계좌를 취소할 때도 `DEPOSIT_CALLBACK` 웹훅이 오는가 | VE2 | 온다면 취소마다 우리 계좌 행에 확인 요청이 찍힌다. 지금은 `CANCELING`·`CANCELED` 주문이 입금 대사 대상이 아니라 조회는 늘지 않고 표시만 남는다 | intent 5절 "입금 대사" |
+
+함께 보는 것: 웹훅 본문 형식이 우리 `DepositCallbackRequest`(`orderId`, `secret`, `status`, `transactionKey`, `createdAt`)와 맞는지, `secret` 비교가 실제로 통과하는지.
+
+## 1. 준비
+
+### 1-1. 공통 준비
+`docs/toss-manual-e2e.md` 1-2(서버·DB 실행), 1-3(셸 변수 `AUTH`), 1-4(DB 접속)를 그대로 사용합니다.
+서버 기동 로그에서 `TossPaymentClient`가 주입됐는지 확인합니다.
+
+### 1-2. 시작 전에 해결할 것 (아직 준비되지 않음)
+| # | 할 일 | 상태 |
+|---|---|---|
+| P1 | **결제창 페이지가 가상계좌를 지원해야 한다.** 지금 `../front_payment/toss-test-checkout.html`은 `method: 'CARD'`만 있다. 가상계좌(`VIRTUAL_ACCOUNT`, `virtualAccount.validHours`)를 고를 수 있게 바꿔야 한다. 이 파일은 프로젝트 루트 바깥이라 사용자가 고치거나 Claude에게 수정을 승인한다 | 미해결 |
+| P2 | **토스가 로컬 서버로 웹훅을 보낼 수 있어야 한다.** 터널(ngrok 등)로 `http://localhost:8080`을 외부 주소로 열고, 개발자센터 웹훅에 `{터널 주소}/api/webhooks/toss/deposit-callback`을 `DEPOSIT_CALLBACK` 하나만 등록한다(`PAYMENT_STATUS_CHANGED`는 등록하지 않음, 결정 6) | 미해결 |
+| P3 | **테스트 환경에서 입금하는 방법을 토스 문서로 확인한다.** 기억에 의존하지 않는다. 확인한 방법(개발자센터 화면 또는 API)과 문서 위치를 여기에 적는다 | 미확인 |
+| P4 | 입금 기한 만료(VE4)를 기다릴 수 있게 결제창의 `validHours`를 짧게(예: 1시간) 줄 수 있는지 확인한다. 우리 서버는 토스 응답의 `dueDate`를 저장하므로 서버 설정은 바꿀 필요가 없다 | 미확인 |
+
+### 1-3. 이 문서에서 쓰는 설정값
+- 입금 대사: 1분마다 실행(승인 → 취소 → 입금 회차 순), 입금 확정 대기 5분, 만료 여유 10분 (`application.yaml`)
+- 회차를 기다리지 않고 바로 돌리려면 수동 입금 대사 API를 호출합니다.
+```bash
+curl -s -X POST http://localhost:8080/api/admin/reconciliations/deposits
+```
+
+### 1-4. 가상계좌 확인 쿼리
+```sql
+-- {ORDER_ID}는 주문 PK
+SELECT o.id, o.order_no, o.status AS order_status,
+       p.id AS payment_id, p.status AS payment_status, p.method, p.failure_code, p.approved_amount, p.payment_key
+FROM orders o LEFT JOIN payment p ON p.order_id = o.id
+WHERE o.id = {ORDER_ID};
+
+SELECT id, bank_code, account_number, due_date,
+       secret IS NOT NULL AS has_secret, check_requested_at, deposit_seen_at
+FROM payment_virtual_account
+WHERE payment_id = {PAYMENT_ID};
+
+SELECT id, status, failure_code, reason FROM payment_cancel WHERE order_id = {ORDER_ID};
+
+SELECT p.id, p.stock FROM product p JOIN order_item oi ON oi.product_id = p.id WHERE oi.order_id = {ORDER_ID};
+```
+계좌번호는 결과 기록에 끝 4자리만 남깁니다.
+
+## 2. VE1. 발급 → 입금 → 웹훅 → 우리 주문 `PAID` (상품 1 × 재고 5, 수량 1, 1,000원)
+
+### VE1-1. 상품 등록, 주문 생성
+```bash
+curl -s -X POST http://localhost:8080/api/products \
+  -H "Content-Type: application/json" -d '{"name":"E2E 가상계좌 상품","price":1000,"stock":5}'
+curl -s -X POST http://localhost:8080/api/orders \
+  -H "Content-Type: application/json" -d '{"memberId":1,"items":[{"productId":{PRODUCT_ID},"quantity":1}]}'
+```
+- 기록: `PRODUCT_ID`, `ORDER_ID`, `ORDER_NO`
+
+### VE1-2. 결제창에서 가상계좌 선택 → 승인 (사용자)
+- 결제창(P1)에서 가상계좌로 인증하고 `PAYMENT_KEY`를 받습니다.
+```bash
+curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID}/payments/approve \
+  -H "Content-Type: application/json" -H "Idempotency-Key: e2e-va-approve-1" \
+  -d '{"amount":1000,"paymentKey":"{PAYMENT_KEY}","method":"VIRTUAL_ACCOUNT"}'
+```
+- 기대 응답: 200, 우리 주문 `WAITING_FOR_DEPOSIT`, 우리 Payment `WAITING_FOR_DEPOSIT`, `virtualAccount`(은행 코드, 계좌번호, 입금 기한). `secret`은 응답에 없음
+- 기대 DB: 계좌 행 1개, `has_secret=1`, `due_date` = 토스 응답의 `dueDate`, 재고 **4**
+- 기록: `PAYMENT_ID`, 은행 코드, 계좌번호 끝 4자리, `due_date`
+
+### VE1-3. 토스 결제 조회 (Q4)
+```bash
+curl -s -i https://api.tosspayments.com/v1/payments/{PAYMENT_KEY} -H "$AUTH"
+```
+- 확인: 토스 결제 `status=WAITING_FOR_DEPOSIT`, `method`, `virtualAccount.bankCode`·`accountNumber`·`dueDate`가 있는지, `virtualAccount.secret`이 null인지(F3)
+- 우리 파서가 읽는 필드는 `status`, `totalAmount`, `method`, `virtualAccount`입니다.
+
+### VE1-4. 입금 (사용자, P3의 방법으로)
+- 기대: 수십 초 안에 서버 로그에 웹훅 수신이 찍힘
+- 기대 DB: `check_requested_at` 찍힘. 우리 주문은 아직 `WAITING_FOR_DEPOSIT` (웹훅은 상태를 바꾸지 않음)
+- 기록: 웹훅 본문(`secret` 값은 지우고 일치 여부만), 수신 시각, 몇 번 왔는지
+
+### VE1-5. 입금 대사 1회차 (1분 기다리거나 수동 API)
+- 기대 DB: `deposit_seen_at` 찍힘, `check_requested_at` 지워짐, 우리 주문 `WAITING_FOR_DEPOSIT`
+
+### VE1-6. 5분 뒤 입금 대사
+- 기대 DB: 우리 주문 `PAID`, 우리 Payment `APPROVED`, `approved_amount=1000`, 재고 **4**
+- 기대 토스: 토스 결제 `DONE` (VE1-3 조회로 확인)
+
+## 3. VE2. 입금 전 취소 (Q5, 새 주문 수량 1)
+
+### VE2-1. VE1-1 ~ VE1-2로 새 주문을 발급까지
+- 기록: `ORDER_ID_2`, `PAYMENT_KEY_2`, `PAYMENT_ID_2`
+
+### VE2-2. 우리 서버로 취소 (입금 전이라 환불 계좌 없음)
+```bash
+curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_2}/payments/cancel \
+  -H "Content-Type: application/json" -H "Idempotency-Key: e2e-va-cancel-before-1" \
+  -d '{"reason":"E2E 입금 전 취소"}'
+```
+- 기대 응답: 200, 우리 주문 `CANCELED`, 우리 Payment `CANCELED`
+- 기대 DB: `payment_cancel` 1행 `COMPLETED`, 재고가 차감 전으로 복구
+- 기대 토스: 토스 결제 `CANCELED` (조회로 확인)
+
+### VE2-3. 취소 뒤 웹훅이 오는가 (Q5)
+- 취소 후 몇 분간 서버 로그에서 웹훅 수신을 봅니다.
+- 오면: 본문 `status`, `check_requested_at`이 찍혔는지 기록합니다. 우리 주문 `CANCELED`는 입금 대사 대상이 아니므로 조회가 늘지 않아야 합니다(대사 회차 로그 `대상=0`).
+
+### VE2-4. 취소된 계좌에 입금 시도 (사용자)
+- 기대: 토스가 입금을 막음(F7: 호출 즉시 계좌 반납). 막히지 않으면 Q1과 같은 문제로 기록합니다.
+
+## 4. VE3. 입금 후 취소 (Q2, Q3, 새 주문 수량 1)
+
+### VE3-1. VE1 전체로 새 주문을 우리 주문 `PAID`까지
+- 기록: `ORDER_ID_3`, `PAYMENT_KEY_3`
+
+### VE3-2. 토스에 직접 환불 계좌 없이 취소 (Q2)
+우리 서버는 환불 계좌가 없으면 토스를 부르지 않고 400 `REFUND_ACCOUNT_REQUIRED`를 줍니다. 그래서 토스의 반응은 직접 호출로 봅니다.
+```bash
+curl -s -i -X POST https://api.tosspayments.com/v1/payments/{PAYMENT_KEY_3}/cancel \
+  -H "$AUTH" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: e2e-va-cancel-no-refund-1" \
+  -d '{"cancelReason":"E2E 환불 계좌 없는 취소"}'
+```
+- 기대: 4xx 거절. 상태 코드와 `code`를 기록합니다. 우리 클라이언트는 이 응답을 "명확한 거절"로 분류해야 합니다(5xx·결과 모름 코드면 분류를 다시 봐야 함).
+- **거절되지 않고 취소되면:** 토스와 우리 DB가 어긋납니다(토스 결제 `CANCELED`, 우리 주문 `PAID`). 이후 단계는 멈추고 결과만 기록합니다.
+
+### VE3-3. 우리 서버로 환불 계좌를 넣어 취소 (Q3)
+```bash
+# 먼저 환불 계좌 없이 → 400 REFUND_ACCOUNT_REQUIRED, 토스 호출 없음, payment_cancel 행 없음
+curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_3}/payments/cancel \
+  -H "Content-Type: application/json" -H "Idempotency-Key: e2e-va-cancel-after-0" \
+  -d '{"reason":"E2E 입금 후 취소"}'
+
+# 환불 계좌를 넣어서
+curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_3}/payments/cancel \
+  -H "Content-Type: application/json" -H "Idempotency-Key: e2e-va-cancel-after-1" \
+  -d '{"reason":"E2E 입금 후 취소","refundReceiveAccount":{"bankCode":"{은행 코드}","accountNumber":"{테스트 계좌}","holderName":"{예금주}"}}'
+```
+- 기대 응답: 200, 우리 주문 `CANCELED`, 우리 Payment `CANCELED`, 재고 복구
+- 확인 (Q3): 토스 취소 응답의 `status`. `CANCELED`가 아니면(예: 환불 진행 중 상태) 응답 본문 전체 구조를 기록합니다. 우리 서버 로그에 계좌번호·예금주가 찍히지 않았는지도 봅니다.
+
+## 5. VE4. 입금 기한 만료와 기한 뒤 입금 (Q1, 새 주문 수량 1)
+
+### VE4-1. `validHours`를 짧게(P4) 해서 발급
+- 기록: `ORDER_ID_4`, `PAYMENT_KEY_4`, `due_date`
+
+### VE4-2. 기한이 지난 직후 토스 결제 조회
+- 기대: 토스 결제 `WAITING_FOR_DEPOSIT` 그대로, 웹훅 없음(F5)
+
+### VE4-3. 기한이 지난 계좌에 입금 시도 (Q1, 사용자)
+- 기록: 막혔는가. 막혔다면 어떤 화면·응답으로 막혔는가
+
+### VE4-4. 기한 + 10분 뒤 입금 대사
+- 기대 DB: 우리 주문 `FAILED`, 우리 Payment `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`, 재고 복구
+- VE4-3에서 입금이 들어갔다면: 대사가 토스 결제 `DONE`을 보고 확정 대기로 가거나(기한 + 10분 전에 반영), 이미 우리 주문 `FAILED`라면 웹훅 확인 요청이 찍힌 뒤 `log.error`만 남깁니다(알려진 한계). 어느 쪽이었는지 기록합니다.
+
+## 6. 결과 기록
+
+실행하면서 채웁니다. 시크릿 키, `Authorization` 헤더, 웹훅 `secret` 값, 계좌번호 전체, 예금주는 남기지 않습니다.
+
+**실행 일시:**
+**ID:**
+
+| 단계 | 기대 | 실제 (응답 코드, 주요 필드) | DB 상태 (우리 주문 / 우리 Payment / 재고 / 계좌 행) | 결과 |
+|---|---|---|---|---|
+| VE1-2 발급 | 200, WAITING_FOR_DEPOSIT, 계좌 | | | |
+| VE1-3 조회 (Q4) | virtualAccount 있음 | | | |
+| VE1-4 입금 → 웹훅 | check_requested_at 찍힘 | | | |
+| VE1-5 대사 1회차 | deposit_seen_at 찍힘 | | | |
+| VE1-6 5분 뒤 대사 | PAID / APPROVED | | | |
+| VE2-2 입금 전 취소 | CANCELED / CANCELED, 재고 복구 | | | |
+| VE2-3 취소 뒤 웹훅 (Q5) | ? | | | |
+| VE2-4 취소된 계좌 입금 | 막힘 | | | |
+| VE3-2 환불 계좌 없는 직접 취소 (Q2) | 4xx 거절 | | | |
+| VE3-3 환불 계좌 넣은 취소 (Q3) | 200, 토스 결제 CANCELED? | | | |
+| VE4-2 기한 직후 조회 | WAITING_FOR_DEPOSIT, 웹훅 없음 | | | |
+| VE4-3 기한 뒤 입금 (Q1) | 막힘? | | | |
+| VE4-4 기한 + 10분 대사 | FAILED + VIRTUAL_ACCOUNT_EXPIRED | | | |
+
+## 7. 알게 된 것
+
+(실행 후 작성. Q1~Q5마다 답과, 그 답 때문에 바꿀 결정이 있는지)

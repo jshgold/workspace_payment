@@ -348,7 +348,7 @@ public class PaymentReconciliationStateService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
     }
 
-    /** 토스 조회 응답의 결제수단을 따른다. 요청과 달랐다면 프론트 버그이므로 결과는 그대로 처리하고 흔적만 남긴다. (intent 7절 "결제수단 불일치 처리") */
+    /** 토스 조회 응답의 결제수단을 따른다. 요청과 달랐다면 프론트 버그이므로 결과는 그대로 처리하고 흔적만 남긴다. (.harness/decisions.md "결제수단 불일치 처리") */
     private void correctMethod(Payment payment, PaymentMethod actual) {
         PaymentMethod requested = payment.getMethod();
         if (payment.correctMethod(actual)) {

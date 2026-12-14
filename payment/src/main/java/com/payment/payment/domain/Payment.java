@@ -167,7 +167,7 @@ public class Payment {
     }
 
     /**
-     * 토스 응답의 결제수단이 저장한 값과 다르면 응답을 따른다. (intent 7절 "{@code payment.method}를 아는 시점")
+     * 토스 응답의 결제수단이 저장한 값과 다르면 응답을 따른다. (.harness/decisions.md "{@code payment.method}를 아는 시점")
      * 요청의 결제수단은 프론트가 보낸 값이고(예: 고정값 {@code CARD}가 남은 버그), 실제로 처리된 결제수단은 토스가 안다.
      * 결과가 확정되기 전(승인 반영, 승인 대사)에만 부른다.
      *

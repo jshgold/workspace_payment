@@ -13,7 +13,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * 대사 수동 호출. 스케줄러와 같은 회차를 바로 한 번 돌린다. (4-6 E2E, 장애 후 즉시 확인용)
- * 인증은 범위 밖이다. (intent 7절)
+ * 인증은 범위 밖이다. (intent 6절)
  */
 @RestController
 @RequestMapping("/api/admin/reconciliations")

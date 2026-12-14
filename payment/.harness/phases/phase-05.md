@@ -35,6 +35,7 @@
     - [x] 8. 입금 후 취소: 환불 계좌(가상계좌 + `PAID`일 때 필수), 토스에 넘기기만 → 취소 테스트
       - 완료 (2026-12-14): `CancelPaymentRequest.refundReceiveAccount`(선택, `@Valid`), 도메인 값 `RefundReceiveAccount`(저장 안 함, `toString` 가림), `Payment.requiresRefundAccountToCancel`(가상계좌 + `APPROVED`). ① 필요한데 없으면 400 `REFUND_ACCOUNT_REQUIRED`(`PAYMENT_016`), 토스 호출·시도 기록 없음, 주문 락 뒤 검사 ② 필요 없는 취소(카드, 입금 전)에 온 계좌는 토스에 보내지 않음. `PaymentClient.cancel`에 환불 계좌 인자 추가(3인자는 null로 위임, 보상 취소는 그대로), 토스 본문 `refundReceiveAccount.{bank, accountNumber, holderName}`(null이면 필드 생략). 결과 모름 재시도도 같은 계좌를 보냄. `PaymentCancelTest` 5개·컨트롤러·토스 클라이언트·엔티티 테스트 추가. 결제·주문 패키지 436개 통과
     - [ ] 9. 완료 조건: 발급 → 웹훅 → `PAID`, 기한 만료, 웹훅 재전송, 웹훅 유실 후 대사 확정 시나리오 테스트. 실제 토스는 수동 E2E 기록 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
+      - 자동 시나리오 완료 (2026-12-14): `VirtualAccountScenarioTest` V1(발급 → 웹훅 → `PAID`), V2(기한 만료), V3(웹훅 재전송, `PAID` 뒤 재전송 포함), V4(웹훅 유실 후 기한 만료 판정 조회로 확정) 4개 통과. 승인은 가짜 PG, 웹훅은 MockMvc로 실제 API, 시간 경과는 계좌 행 시각 컬럼 이동. **남은 것: 실제 토스 수동 E2E 기록** (체크는 E2E 기록 후). 절차와 기록: `docs/toss-manual-e2e-virtual-account.md`(카드 E2E 문서와 분리). 시작 전 준비 P1~P4 미해결
   - 토스 가상계좌 발급 응답과 입금 완료 웹훅을 공식 문서로 확인한다. 기억에 의존하지 않는다.
   - 웹훅 수신 API: 웹훅 진위 확인, 같은 웹훅 재전송 멱등 처리, 웹훅 유실 대비(대사 조회로 확정)
   - 대사 구현 세부 ④(`WAITING_FOR_DEPOSIT`이 오면 `log.error`만)를 새 흐름에 맞게 바꾼다.
