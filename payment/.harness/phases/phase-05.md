@@ -11,7 +11,7 @@
 
 - 5-1 ~ 5-3+ 완료. 원문은 `.harness/phases/phase-5-done.md`
 
-- [ ] **5-4. 가상계좌 결제**
+- [x] **5-4. 가상계좌 결제**
   - **시작 전에 정할 것**
     - 새 상태: 입금 대기(예: 주문 `WAITING_FOR_DEPOSIT`)와 그 전이(입금 완료, 입금 기한 만료, 입금 전 취소). `intent.md` 전이표부터 고친다.
     - 재고: 입금 대기 동안 재고를 쥐고 있을지(선차감 유지), 입금 기한을 얼마로 둘지
@@ -34,8 +34,9 @@
       - 완료 (2026-12-14): `Order.startCanceling`이 `WAITING_FOR_DEPOSIT`도 받음, `revertToWaitingForDeposit`·`confirmCancelNotAppliedBeforeDepositByReconciliation` 추가, `Payment.cancel`이 `WAITING_FOR_DEPOSIT`도 받음, 돌아갈 곳은 `Payment.returnsToWaitingForDepositWhenCancelFails`로 정함(거절·연결 실패·취소 대사 모두). 입금 확인 중(`check_requested_at` 또는 `deposit_seen_at`)이면 새 키는 409 `DEPOSIT_CHECK_IN_PROGRESS`(`PAYMENT_015`), 기록 없음, 같은 키 재전송은 저장된 결과가 먼저. 계좌 행은 락 없이 읽음(검사 직후 웹훅은 놓칠 수 있음, 7절). 취소 대사가 조회 `WAITING_FOR_DEPOSIT`을 "취소 안 됨"으로 처리(전에는 `log.error`로 빠져 `CANCEL_UNKNOWN`에 머묾). 취소 중 입금(조회 `DONE`, Payment `WAITING_FOR_DEPOSIT`)은 `WAITING_FOR_DEPOSIT`으로 돌려 입금 대사에 넘김. `PaymentCancelTest` 8개·`PaymentReconciliationTest` DC1~DC4·엔티티 테스트 추가. 결제·주문 패키지 420개 통과
     - [x] 8. 입금 후 취소: 환불 계좌(가상계좌 + `PAID`일 때 필수), 토스에 넘기기만 → 취소 테스트
       - 완료 (2026-12-14): `CancelPaymentRequest.refundReceiveAccount`(선택, `@Valid`), 도메인 값 `RefundReceiveAccount`(저장 안 함, `toString` 가림), `Payment.requiresRefundAccountToCancel`(가상계좌 + `APPROVED`). ① 필요한데 없으면 400 `REFUND_ACCOUNT_REQUIRED`(`PAYMENT_016`), 토스 호출·시도 기록 없음, 주문 락 뒤 검사 ② 필요 없는 취소(카드, 입금 전)에 온 계좌는 토스에 보내지 않음. `PaymentClient.cancel`에 환불 계좌 인자 추가(3인자는 null로 위임, 보상 취소는 그대로), 토스 본문 `refundReceiveAccount.{bank, accountNumber, holderName}`(null이면 필드 생략). 결과 모름 재시도도 같은 계좌를 보냄. `PaymentCancelTest` 5개·컨트롤러·토스 클라이언트·엔티티 테스트 추가. 결제·주문 패키지 436개 통과
-    - [ ] 9. 완료 조건: 발급 → 웹훅 → `PAID`, 기한 만료, 웹훅 재전송, 웹훅 유실 후 대사 확정 시나리오 테스트. 실제 토스는 수동 E2E 기록 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
+    - [x] 9. 완료 조건: 발급 → 웹훅 → `PAID`, 기한 만료, 웹훅 재전송, 웹훅 유실 후 대사 확정 시나리오 테스트. 실제 토스는 수동 E2E 기록 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
       - 자동 시나리오 완료 (2026-12-14): `VirtualAccountScenarioTest` V1(발급 → 웹훅 → `PAID`), V2(기한 만료), V3(웹훅 재전송, `PAID` 뒤 재전송 포함), V4(웹훅 유실 후 기한 만료 판정 조회로 확정) 4개 통과. 승인은 가짜 PG, 웹훅은 MockMvc로 실제 API, 시간 경과는 계좌 행 시각 컬럼 이동. **남은 것: 실제 토스 수동 E2E 기록** (체크는 E2E 기록 후). 절차와 기록: `docs/toss-manual-e2e-virtual-account.md`(카드 E2E 문서와 분리). 시작 전 준비: P1 결제창 해결(2026-12-14), P2 터널·웹훅 등록은 절차 정리, 실행은 사용자(ngrok 미설치), P3 테스트 입금은 개발자센터 테스트 거래내역의 "입금처리・취소" 버튼(토스 문서 확인, 2026-12-14), P4 `validHours` 최대 2160·기본 168 확인, 최소값은 VE4-1에서 확인. **다음: 사용자가 P2(ngrok + 웹훅 등록) → VE1부터 실행**
+      - 수동 E2E 완료 (2026-12-15): VE1(발급 → 입금 → 웹훅 → 확정 대기 5분 → 우리 주문 `PAID`), VE2(입금 전 취소), VE3(입금 후 취소, 환불 계좌), VE4(`validHours=1` 기한 만료 → 우리 주문 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`) 모두 기대대로. Q1 기한 뒤 입금 막힘, Q2 환불 계좌 없는 취소는 토스 400 `INVALID_REFUND_ACCOUNT_NUMBER`, Q3 입금 후 취소 즉시 토스 결제 `CANCELED`, Q4 조회에 `virtualAccount` 있음, Q5 우리 취소에도 웹훅 옴. `intent.md` 5절 반영, 취소 건 웹훅 표시가 쌓이는 문제는 decisions.md "취소된 주문의 웹훅 표시"(A, 첫 대응 D). 기록: `docs/toss-manual-e2e-virtual-account.md`
   - 토스 가상계좌 발급 응답과 입금 완료 웹훅을 공식 문서로 확인한다. 기억에 의존하지 않는다.
   - 웹훅 수신 API: 웹훅 진위 확인, 같은 웹훅 재전송 멱등 처리, 웹훅 유실 대비(대사 조회로 확정)
   - 대사 구현 세부 ④(`WAITING_FOR_DEPOSIT`이 오면 `log.error`만)를 새 흐름에 맞게 바꾼다.

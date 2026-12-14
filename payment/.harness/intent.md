@@ -181,7 +181,7 @@
 - **입금 대사:** 기존 대사(`PaymentReconciliationFacade`)의 세 번째 회차. 승인 → 취소 → 입금 순서로 한 스레드에서 돌고, 같은 `Pacer`를 쓴다(토스 조회 한도 분당 200건).
   - 대상: ① `check_requested_at` 있음 + 주문 `WAITING_FOR_DEPOSIT`·`PAID`·`FAILED` ② `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at` + 확정 대기 시간 경과 ③ `WAITING_FOR_DEPOSIT`이고 `deposit_seen_at`이 없고 `due_date` + 여유 시간 경과(만료 판정)
     - ①에 `PAID`·`FAILED`를 넣는 이유: 아래 "알려진 한계" 두 경우를 발견하려면 조회해야 한다. 이 주문들은 웹훅이 와야만 대상이 되므로 정상 흐름에서는 조회가 늘지 않는다. (2026-12-14 변경: 처음에는 `WAITING_FOR_DEPOSIT`만이었다)
-    - `CANCELING`·`CANCELED` 등 다른 상태는 표시가 있어도 대상이 아니다. 우리 취소에도 웹훅이 온다면 취소마다 조회가 늘기 때문이다(토스 문서 미확인). 그런 표시는 지우지 않고 남는다.
+    - `CANCELING`·`CANCELED` 등 다른 상태는 표시가 있어도 대상이 아니다. 우리 취소에도 웹훅이 오므로(입금 전·후 취소 모두 본문 `status=CANCELED`, 수동 E2E VE2-3·VE3-3, 2026-12-14) 대상에 넣으면 취소마다 조회가 는다. 그런 표시는 지우지 않고 남는다.
   - `WAITING_FOR_DEPOSIT` 주문:
     - 조회 `DONE`: `deposit_seen_at`이 없으면 찍는다. 찍은 지 확정 대기 시간이 지났으면 `PAID`(Payment `APPROVED`).
     - 조회 `WAITING_FOR_DEPOSIT`: `deposit_seen_at`을 지운다. 만료 판정 대상이면 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
@@ -204,7 +204,12 @@
   - `PAID` 주문에 조회 `WAITING_FOR_DEPOSIT`(확정 대기 5분을 넘겨 온 은행 입금 취소): 바꾸지 않고 `log.error`, 사람이 처리한다.
   - 웹훅 서명 헤더(`tosspayments-webhook-signature`)를 검증하지 않는다.
   - 웹훅을 잃어버린 입금(토스 결제 `DONE`인데 우리 `check_requested_at` 없음)은 입금 대사의 만료 판정(`due_date` + 여유 10분) 때 처음 조회되고, 확정 대기 5분을 지나 우리 주문 `PAID`가 된다. 입금부터 최대 입금 기한 24시간 + 15분 늦는다. 고객 문의가 오면 그 주문의 `check_requested_at`을 DB에서 직접 찍어 다음 회차에 조회되게 한다(수동 대사 API는 대상 조건이 같아 이 주문을 고르지 않는다). (`VirtualAccountScenarioTest` V4, 2026-12-14)
-  - 기한 뒤 입금이 토스에서 막히는지, 입금된 가상계좌를 환불 계좌 없이 취소하면 거절되는지(거절 코드), 입금 후 취소 응답이 바로 토스 결제 `CANCELED`인지(토스 문서: 환불은 취소 요청 2일 뒤 진행)는 수동 E2E로 확인한다.
+  - 우리 가상계좌 취소마다 웹훅 표시(`check_requested_at`)가 지워지지 않고 쌓인다. 조회는 늘지 않고 입금 대사 대상 쿼리가 읽는 행만 는다. 감당할 수 없을 만큼 늘면 다시 본다. (decisions.md "취소된 주문의 웹훅 표시")
+  - 수동 E2E로 확인한 토스 동작 (`docs/toss-manual-e2e-virtual-account.md`, 2026-12-15):
+    - 기한이 지나도 토스 결제는 `WAITING_FOR_DEPOSIT` 그대로이고 웹훅도 오지 않는다(`virtualAccount.expired`만 `true`). 만료는 우리 `due_date`로 판정한다.
+    - 기한 뒤 입금은 막힌다(테스트 환경 개발자센터 입금처리 기준. 실제 은행 입금은 미확인).
+    - 입금된 가상계좌를 환불 계좌 없이 취소하면 토스가 400 `INVALID_REFUND_ACCOUNT_NUMBER`로 거절한다(명확한 거절).
+    - 입금 후 취소 응답은 바로 토스 결제 `CANCELED`다. 토스 문서의 "환불은 2일 뒤"는 돈이 나가는 시점이고 결제 상태와는 별개다.
 
 ## 6. 하지 않는 것
 - 인증·인가, 회원 관리
