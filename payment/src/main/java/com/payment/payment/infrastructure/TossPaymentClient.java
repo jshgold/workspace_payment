@@ -30,6 +30,9 @@ import com.payment.payment.domain.PgCancelResult;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
 import com.payment.payment.domain.PgVirtualAccount;
+import com.payment.payment.domain.RefundReceiveAccount;
+
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -165,13 +168,13 @@ public class TossPaymentClient implements PaymentClient {
      * "이미 취소됨"을 거절로 보면, 응답 유실 뒤 다시 취소했을 때 환불이 끝난 주문을 PAID로 되돌리게 된다.
      */
     @Override
-    public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+    public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey, RefundReceiveAccount refundReceiveAccount) {
         try {
             return tossRestClient.post()
                     .uri(CANCEL_PATH, paymentKey)
                     .header(IDEMPOTENCY_KEY_HEADER, idempotencyKey)
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(new CancelBody(reason))
+                    .body(CancelBody.of(reason, refundReceiveAccount))
                     .exchange((httpRequest, response) -> toCancelResult(paymentKey, response));
         } catch (ResourceAccessException e) {
             if (isNotDelivered(e)) {
@@ -428,7 +431,25 @@ public class TossPaymentClient implements PaymentClient {
     private record ConfirmBody(String paymentKey, String orderId, long amount) {
     }
 
-    private record CancelBody(String cancelReason) {
+    /**
+     * 취소 요청 본문. {@code refundReceiveAccount}는 입금된 가상계좌 취소에만 넣고, 없으면 필드를 보내지 않는다.
+     * 토스 문서: 가상계좌 결제에만 필수이고 다른 결제수단에는 쓰지 않는다. 필드 이름은 {@code bank}·{@code accountNumber}·{@code holderName}. (5-4 결정 10)
+     */
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    private record CancelBody(String cancelReason, TossRefundReceiveAccount refundReceiveAccount) {
+
+        static CancelBody of(String reason, RefundReceiveAccount account) {
+            return new CancelBody(reason, account == null ? null
+                    : new TossRefundReceiveAccount(account.bankCode(), account.accountNumber(), account.holderName()));
+        }
+    }
+
+    private record TossRefundReceiveAccount(String bank, String accountNumber, String holderName) {
+
+        @Override
+        public String toString() {
+            return "TossRefundReceiveAccount[masked]";
+        }
     }
 
     /** 취소 성공 응답(Payment 객체) 중 상태만 읽는다. */

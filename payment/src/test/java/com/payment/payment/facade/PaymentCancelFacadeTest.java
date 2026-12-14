@@ -69,7 +69,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("PG 취소가 성공하면 completeCancel로 반영하고 그 결과를 돌려준다")
     void success() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID)).willReturn(PgCancelResult.canceled());
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null)).willReturn(PgCancelResult.canceled());
         given(stateService.completeCancel(TARGET)).willReturn(CANCELED);
 
         // when
@@ -85,7 +85,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("PG 취소는 성공했지만 결과 반영(DB)이 실패하면 예외를 그대로 던지고, 실패나 결과 모름으로 기록하지 않는다 (CANCELING으로 남아 대사 대상)")
     void completeFailsAfterPgSuccess() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID)).willReturn(PgCancelResult.canceled());
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null)).willReturn(PgCancelResult.canceled());
         given(stateService.completeCancel(TARGET)).willThrow(new QueryTimeoutException("DB 응답 없음"));
 
         // when // then
@@ -98,7 +98,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("PG가 거절하면 PAYMENT_CANCEL_DECLINED로 실패를 기록하고 거절 예외를 던진다")
     void declined() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID))
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null))
                 .willThrow(new PaymentCancelDeclinedException("NOT_CANCELABLE_PAYMENT", "취소 할 수 없는 결제 입니다."));
 
         // when // then
@@ -111,7 +111,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("요청이 PG에 닿지 않으면 PAYMENT_CANCEL_GATEWAY_ERROR로 실패를 기록하고 같은 코드로 응답한다")
     void gatewayError() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID)).willThrow(new PaymentGatewayException("CONNECTION_FAILED"));
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null)).willThrow(new PaymentGatewayException("CONNECTION_FAILED"));
 
         // when // then
         assertThatThrownBy(() -> facade.cancel(ORDER_ID, KEY, REASON))
@@ -124,13 +124,13 @@ class PaymentCancelFacadeTest {
     @DisplayName("재시도까지 결과를 모르면 결과 모름으로 기록하고 PAYMENT_CANCEL_UNKNOWN으로 응답한다. 실패로 기록하지 않는다 (PG 호출 2번, 같은 PG 키)")
     void unknown() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID)).willThrow(new PaymentTimeoutException());
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null)).willThrow(new PaymentTimeoutException());
 
         // when // then
         assertThatThrownBy(() -> facade.cancel(ORDER_ID, KEY, REASON))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_CANCEL_UNKNOWN));
-        verify(paymentClient, times(2)).cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID);
+        verify(paymentClient, times(2)).cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null);
         verify(stateService).markCancelUnknown(TARGET);
         verify(stateService, never()).failCancel(any(), any());
     }
@@ -139,7 +139,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("첫 취소가 결과 모름이면 같은 PG 키(cancel-취소시도ID)로 1번 다시 묻고, 그 결과가 취소면 반영한다 (4-5)")
     void unknownThenRetrySucceeds() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID))
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null))
                 .willThrow(new PaymentTimeoutException())
                 .willReturn(PgCancelResult.canceled());
         given(stateService.completeCancel(TARGET)).willReturn(CANCELED);
@@ -149,7 +149,7 @@ class PaymentCancelFacadeTest {
 
         // then
         assertThat(response).isEqualTo(CANCELED);
-        verify(paymentClient, times(2)).cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID);
+        verify(paymentClient, times(2)).cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null);
         verify(stateService, never()).markCancelUnknown(any());
     }
 
@@ -157,7 +157,7 @@ class PaymentCancelFacadeTest {
     @DisplayName("실패 기록 자체가 실패해도 사용자에게는 원래 PG 거절을 돌려준다")
     void failRecordErrorDoesNotHideCause() {
         // given
-        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID))
+        given(paymentClient.cancel(PAYMENT_KEY, REASON, "cancel-" + CANCEL_ID, null))
                 .willThrow(new PaymentCancelDeclinedException("NOT_CANCELABLE_PAYMENT", "취소 할 수 없는 결제 입니다."));
         willThrow(new QueryTimeoutException("DB 응답 없음")).given(stateService).failCancel(TARGET, ErrorCode.PAYMENT_CANCEL_DECLINED);
 
@@ -177,6 +177,6 @@ class PaymentCancelFacadeTest {
 
         // then
         assertThat(response).isEqualTo(CANCELED);
-        verify(paymentClient, never()).cancel(any(), any(), any());
+        verify(paymentClient, never()).cancel(any(), any(), any(), any());
     }
 }

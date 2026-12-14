@@ -22,6 +22,7 @@ import com.payment.payment.domain.PaymentVirtualAccountRepository;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
 import com.payment.payment.domain.PgVirtualAccount;
@@ -503,7 +504,8 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             }
 
             @Override
-            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey,
+                                         RefundReceiveAccount refundReceiveAccount) {
                 throw new UnsupportedOperationException();
             }
 

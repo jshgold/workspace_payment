@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
  *   <li>같은 키의 재전송: 저장된 시도의 상태로 답한다. (replay) 내용(주문, 사유)이 다르면 거절한다.</li>
  *   <li>다른 키인데 주문이 PAID·WAITING_FOR_DEPOSIT이 아님: 주문 상태로 답한다. 시도가 아니므로 기록하지 않는다.</li>
  *   <li>다른 키인데 입금 전 취소가 입금 확인 중: 409 입금 확인 중. 시도가 아니므로 기록하지 않는다. (5-4)</li>
+ *   <li>다른 키인데 입금 후 취소에 환불 계좌가 없음: 400 환불 계좌 필요. 시도가 아니므로 기록하지 않는다. (5-4 결정 10)</li>
  * </ul>
  * 상태 선점은 PG 중복 호출을 막고, 멱등키는 재시도와 새 요청을 구분해 replay와 이상 감지를 맡는다.
  */
@@ -59,6 +60,14 @@ class PaymentCancelReplayer {
      */
     StartCancelResult rejectWhileDepositChecking(StartCancelCommand command) {
         return replayLockedOrReject(command, ErrorCode.DEPOSIT_CHECK_IN_PROGRESS);
+    }
+
+    /**
+     * 입금 후 취소(가상계좌 + PAID)인데 환불 계좌가 없다. PG를 부르지 않고 시도로 기록하지 않는다. (5-4 결정 10 ①)
+     * {@link #rejectNotPaid}와 같은 이유로 잠금 읽기로 같은 키를 한 번 더 확인한다.
+     */
+    StartCancelResult rejectWithoutRefundAccount(StartCancelCommand command) {
+        return replayLockedOrReject(command, ErrorCode.REFUND_ACCOUNT_REQUIRED);
     }
 
     private StartCancelResult replayLockedOrReject(StartCancelCommand command, ErrorCode rejection) {

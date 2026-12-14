@@ -6,6 +6,7 @@ import com.payment.payment.domain.PaymentCancelDeclinedException;
 import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.payment.service.CancelTarget;
 import com.payment.payment.service.PaymentCancelStateService;
@@ -65,6 +66,13 @@ public class PaymentCancelFacade {
     }
 
     public PaymentResponse cancel(Long orderId, String idempotencyKey, String reason) {
+        return cancel(orderId, idempotencyKey, reason, null);
+    }
+
+    /**
+     * @param refundReceiveAccount 요청에 담긴 환불 계좌(없으면 null). 입금된 가상계좌 취소에서만 토스에 넘기고 저장하지 않는다. (5-4 결정 10)
+     */
+    public PaymentResponse cancel(Long orderId, String idempotencyKey, String reason, RefundReceiveAccount refundReceiveAccount) {
         // 형식이 틀린 요청은 시도로 기록할 수 없으므로 트랜잭션 전에 거절한다.
         if (idempotencyKey == null || idempotencyKey.isBlank()) {
             throw new IllegalArgumentException("멱등키는 필수입니다.");
@@ -73,7 +81,7 @@ public class PaymentCancelFacade {
             throw new IllegalArgumentException("취소 사유는 필수입니다.");
         }
 
-        StartCancelCommand command = new StartCancelCommand(orderId, idempotencyKey, reason);
+        StartCancelCommand command = new StartCancelCommand(orderId, idempotencyKey, reason, refundReceiveAccount);
         return switch (start(command)) {
             case StartCancelResult.Replayed replayed -> replayed.response();
             case StartCancelResult.Proceed proceed -> cancelWithPg(proceed.target(), reason);
@@ -101,7 +109,7 @@ public class PaymentCancelFacade {
     private PgCancelResult requestCancel(CancelTarget target, String reason) {
         try {
             return PgRetry.onceOnUnknown(pgRetryDelay, "취소", target.orderId(),
-                    () -> paymentClient.cancel(target.paymentKey(), reason, pgIdempotencyKey(target)));
+                    () -> paymentClient.cancel(target.paymentKey(), reason, pgIdempotencyKey(target), target.refundReceiveAccount()));
         } catch (PaymentCancelDeclinedException e) {
             log.warn("PG가 취소를 거절했다. 결제 상태(PAID 또는 WAITING_FOR_DEPOSIT)로 되돌린다. orderId={}, paymentKey={}", target.orderId(), target.paymentKey(), e);
             recordFailure(target, ErrorCode.PAYMENT_CANCEL_DECLINED);

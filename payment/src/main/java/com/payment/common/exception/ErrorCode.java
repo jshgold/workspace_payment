@@ -46,7 +46,9 @@ public enum ErrorCode {
     /** 가상계좌 입금 기한이 지나 결제가 실패로 끝났다. (phase-05 5-4, Payment {@code failure_code}) */
     VIRTUAL_ACCOUNT_EXPIRED(HttpStatus.CONFLICT, "PAYMENT_014", "가상계좌 입금 기한이 지났습니다. 새 주문으로 다시 결제해주세요."),
     /** 입금 전 취소 요청인데 입금 확인 중이다(웹훅 확인 요청 또는 입금 대사가 DONE을 봄). 시도가 아니므로 기록하지 않는다. (5-4 결정 8) */
-    DEPOSIT_CHECK_IN_PROGRESS(HttpStatus.CONFLICT, "PAYMENT_015", "입금을 확인하고 있습니다. 잠시 후 다시 확인해주세요.");
+    DEPOSIT_CHECK_IN_PROGRESS(HttpStatus.CONFLICT, "PAYMENT_015", "입금을 확인하고 있습니다. 잠시 후 다시 확인해주세요."),
+    /** 입금된 가상계좌 결제를 환불 계좌 없이 취소하려 했다. PG를 부르지 않고 시도로 기록하지 않는다. (5-4 결정 10) */
+    REFUND_ACCOUNT_REQUIRED(HttpStatus.BAD_REQUEST, "PAYMENT_016", "입금된 가상계좌 결제를 취소하려면 환불받을 계좌가 필요합니다.");
 
     private final HttpStatus status;
     private final String code;

@@ -21,6 +21,7 @@ import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
 import com.payment.payment.domain.PgVirtualAccount;
@@ -94,6 +95,7 @@ public class FakePaymentClient implements PaymentClient {
     private final AtomicInteger cancelProcessed = new AtomicInteger();
     private final List<String> approveIdempotencyKeys = new CopyOnWriteArrayList<>();
     private final List<String> cancelIdempotencyKeys = new CopyOnWriteArrayList<>();
+    private final List<Optional<RefundReceiveAccount>> cancelRefundAccounts = new CopyOnWriteArrayList<>();
     private volatile boolean loseApproveResponse = false;
     private volatile boolean loseCancelResponse = false;
 
@@ -246,6 +248,11 @@ public class FakePaymentClient implements PaymentClient {
         return List.copyOf(cancelIdempotencyKeys);
     }
 
+    /** 취소 호출마다 받은 환불 계좌 (호출 순서). 보내지 않았으면 빈 값 (5-4 결정 10) */
+    public List<Optional<RefundReceiveAccount>> cancelRefundAccounts() {
+        return List.copyOf(cancelRefundAccounts);
+    }
+
     public int lookupCallCount() {
         return lookupCalls.get();
     }
@@ -281,6 +288,7 @@ public class FakePaymentClient implements PaymentClient {
         cancelProcessed.set(0);
         approveIdempotencyKeys.clear();
         cancelIdempotencyKeys.clear();
+        cancelRefundAccounts.clear();
         this.loseApproveResponse = false;
         this.loseCancelResponse = false;
     }
@@ -332,10 +340,11 @@ public class FakePaymentClient implements PaymentClient {
     }
 
     @Override
-    public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+    public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey, RefundReceiveAccount refundReceiveAccount) {
         cancelCalls.incrementAndGet();
         if (recordCalls) {
             cancelIdempotencyKeys.add(idempotencyKey);
+            cancelRefundAccounts.add(Optional.ofNullable(refundReceiveAccount));
         }
         simulateLatency();
 
