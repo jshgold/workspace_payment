@@ -28,7 +28,16 @@ public interface PaymentClient {
      * @throws PaymentGatewayException        요청이 PG에 닿지 않았음이 확실함(연결 실패, 키 오류). 결제는 그대로 살아 있다.
      * @throws PaymentTimeoutException        응답을 받지 못함. PG에서 취소됐는지 <b>알 수 없다</b>.
      */
-    PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey);
+    default PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
+        return cancel(paymentKey, reason, idempotencyKey, null);
+    }
+
+    /**
+     * {@link #cancel(String, String, String)}에 환불 계좌를 함께 보낸다. 입금된 가상계좌 결제 취소에만 쓴다. (5-4 결정 10)
+     *
+     * @param refundReceiveAccount 환불받을 계좌. null이면 보내지 않는다(카드, 입금 전 취소, 보상 취소)
+     */
+    PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey, RefundReceiveAccount refundReceiveAccount);
 
     /**
      * 결제를 조회한다. 대사 전용이며 PG에 쓰기를 하지 않는다. (phase-04 4-4)

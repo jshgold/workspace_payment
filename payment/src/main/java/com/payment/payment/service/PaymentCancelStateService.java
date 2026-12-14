@@ -14,6 +14,7 @@ import com.payment.payment.domain.PaymentRepository;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PaymentVirtualAccount;
 import com.payment.payment.domain.PaymentVirtualAccountRepository;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.dto.PaymentResponse;
 
 import lombok.RequiredArgsConstructor;
@@ -49,6 +50,9 @@ public class PaymentCancelStateService {
      * 계좌 행은 잠그지 않고 읽는다. 웹훅이 주문 락 없이 찍기 때문에, 이 검사 직후 찍힌 확인 요청은 놓칠 수 있다.
      * 이 검사는 화면 편의용 1차 방어이고, 입금된 계좌의 취소는 토스가 환불 계좌 없이 거절하는 것에 기댄다(수동 E2E로 확인, intent 5절 "알려진 한계").
      * 거절되면 주문은 WAITING_FOR_DEPOSIT으로 돌아가고 남은 확인 요청을 입금 대사가 처리한다.
+     * <p>
+     * 입금 후 취소(가상계좌 + PAID)는 환불 계좌가 없으면 PG를 부르지 않고 400으로 거절한다. 시도가 아니므로 기록하지 않는다. (5-4 결정 10 ①)
+     * 결제수단과 결제 상태를 봐야 하므로 주문 락 뒤에 검사한다. 같은 키 재전송은 이 검사보다 먼저 저장된 결과로 답한다.
      */
     @Transactional
     public StartCancelResult startCanceling(StartCancelCommand command) {
@@ -65,11 +69,18 @@ public class PaymentCancelStateService {
         if (order.getStatus() == OrderStatus.WAITING_FOR_DEPOSIT && isDepositBeingChecked(payment)) {
             return replayer.rejectWhileDepositChecking(command);
         }
+        boolean refundAccountRequired = payment.requiresRefundAccountToCancel();
+        if (refundAccountRequired && command.refundReceiveAccount() == null) {
+            return replayer.rejectWithoutRefundAccount(command);
+        }
 
         order.startCanceling();
         PaymentCancel attempt = paymentCancelRepository.save(
                 PaymentCancel.request(order.getId(), command.idempotencyKey(), command.reason()));
-        return new StartCancelResult.Proceed(new CancelTarget(attempt.getId(), order.getId(), payment.getPaymentKey()));
+        // 필요 없는 취소(카드, 입금 전)에 온 환불 계좌는 토스에 보내지 않는다. 토스 문서: 다른 결제수단에는 쓰지 않는다. (5-4 결정 10 ②)
+        RefundReceiveAccount refundAccount = refundAccountRequired ? command.refundReceiveAccount() : null;
+        return new StartCancelResult.Proceed(
+                new CancelTarget(attempt.getId(), order.getId(), payment.getPaymentKey(), refundAccount));
     }
 
     /**

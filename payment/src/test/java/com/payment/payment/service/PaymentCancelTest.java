@@ -11,6 +11,7 @@ import static org.mockito.Mockito.mock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -29,6 +30,7 @@ import com.payment.payment.domain.PaymentCancelRepository;
 import com.payment.payment.domain.PaymentCancelStatus;
 import com.payment.payment.domain.PaymentRepository;
 import com.payment.payment.domain.PaymentStatus;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.payment.facade.PaymentCancelFacade;
 import com.payment.payment.facade.PaymentFacade;
@@ -52,6 +54,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 결제 취소(3-5, 4-3)를 실제 MySQL과 가짜 PG로 검증한다.
@@ -80,6 +83,9 @@ class PaymentCancelTest extends IntegrationTestSupport {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private TransactionTemplate transactionTemplate;
 
     @Autowired
     private PaymentRepository paymentRepository;
@@ -736,6 +742,149 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_CANCEL_DECLINED);
         assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
         assertThat(attempts(order)).hasSize(1);
+    }
+
+    // ---- 입금 후 취소 (phase-05 5-4 8단계, 결정 10) ----
+    // 조건: 상품 1 × 재고 5, 수량 2, 가상계좌 입금 확정 후 재고 3. 우리 주문 PAID, 우리 Payment APPROVED(method=VIRTUAL_ACCOUNT)
+
+    private static final RefundReceiveAccount REFUND_ACCOUNT = new RefundReceiveAccount("088", "12345678901234", "홍길동");
+
+    @Test
+    @DisplayName("입금 후 취소 성공: 환불 계좌를 담아 취소하면 토스 취소 1번에 환불 계좌가 그대로 넘어가고, 우리 주문 CANCELED, 우리 Payment APPROVED → CANCELED, 취소 시도 COMPLETED, 재고 5로 복구. 같은 키 재전송은 환불 계좌 없이 보내도 같은 결과이고 토스를 다시 부르지 않는다")
+    void cancelAfterDepositWithRefundAccount() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        PaymentResponse issued = depositedVirtualAccount(order);
+
+        // when
+        PaymentResponse canceled = cancelFacade.cancel(order.getId(), "k1", REASON, REFUND_ACCOUNT);
+        PaymentResponse resent = cancelFacade.cancel(order.getId(), "k1", REASON);
+
+        // then
+        assertThat(canceled.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.COMPLETED);
+        assertThat(stock(product)).isEqualTo(5);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        assertThat(fakePaymentClient.canceledTransactionIds()).containsExactly(issued.paymentKey());
+        assertThat(fakePaymentClient.cancelRefundAccounts()).containsExactly(Optional.of(REFUND_ACCOUNT));
+        assertThat(resent).as("같은 키는 주문·사유만 비교한다. 환불 계좌는 저장하지 않으므로 비교하지 않는다").isEqualTo(canceled);
+    }
+
+    @Test
+    @DisplayName("입금 후 취소에 환불 계좌가 없으면 400 REFUND_ACCOUNT_REQUIRED, 토스 취소 0번, 시도 기록 없음, 우리 주문 PAID·우리 Payment APPROVED, 재고 3 그대로. 이어서 환불 계좌를 담아 새 키로 보내면 취소된다")
+    void cancelAfterDepositWithoutRefundAccountIsRejected() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        depositedVirtualAccount(order);
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.REFUND_ACCOUNT_REQUIRED);
+        assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        assertThat(attempts(order)).as("토스를 부르지 않았고 주문 상태도 바뀌지 않았으므로 시도로 기록하지 않는다").isEmpty();
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(stock(product)).isEqualTo(3);
+
+        // when: 같은 키에 환불 계좌를 담아 다시 보냄 (기록이 없으므로 같은 키도 새 시도다)
+        PaymentResponse retried = cancelFacade.cancel(order.getId(), "k1", REASON, REFUND_ACCOUNT);
+
+        // then
+        assertThat(retried.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(fakePaymentClient.cancelRefundAccounts()).containsExactly(Optional.of(REFUND_ACCOUNT));
+        assertThat(stock(product)).isEqualTo(5);
+    }
+
+    @Test
+    @DisplayName("입금 후 취소를 토스가 거절하면(예: 환불 계좌 검증 실패) 우리 주문 PAID로 돌아가고 우리 Payment APPROVED, 취소 시도 FAILED(PAYMENT_CANCEL_DECLINED), 재고 3. 새 키로 고친 계좌를 보내면 취소된다")
+    void cancelAfterDepositDeclinedReturnsToPaid() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        depositedVirtualAccount(order);
+        fakePaymentClient.willFailCancel();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON, REFUND_ACCOUNT));
+
+        // then
+        assertThat(thrown).isInstanceOf(PaymentCancelDeclinedException.class);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
+        assertFailedAttempt(order, ErrorCode.PAYMENT_CANCEL_DECLINED);
+        assertThat(stock(product)).isEqualTo(3);
+
+        // when: 새 키로 다시
+        fakePaymentClient.willCancel();
+        RefundReceiveAccount fixed = new RefundReceiveAccount("004", "98765432109876", "홍길동");
+        PaymentResponse retried = cancelFacade.cancel(order.getId(), "k2", "재시도", fixed);
+
+        // then
+        assertThat(retried.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(fakePaymentClient.cancelRefundAccounts()).containsExactly(Optional.of(REFUND_ACCOUNT), Optional.of(fixed));
+    }
+
+    @Test
+    @DisplayName("입금 후 취소 결과 모름: 같은 PG 멱등키로 다시 물을 때도 같은 환불 계좌를 보낸다. 우리 주문 CANCEL_UNKNOWN, 우리 Payment APPROVED, 재고 3")
+    void cancelAfterDepositTimeoutResendsSameRefundAccount() {
+        // given
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        depositedVirtualAccount(order);
+        fakePaymentClient.willTimeoutCancel();
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON, REFUND_ACCOUNT));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.PAYMENT_CANCEL_UNKNOWN);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCEL_UNKNOWN);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(stock(product)).isEqualTo(3);
+        assertThat(fakePaymentClient.cancelRefundAccounts()).as("첫 호출 + 같은 PG 멱등키 재시도 1번(4-5)")
+                .containsExactly(Optional.of(REFUND_ACCOUNT), Optional.of(REFUND_ACCOUNT));
+    }
+
+    @Test
+    @DisplayName("환불 계좌가 필요 없는 취소(카드 PAID, 가상계좌 입금 전)에 환불 계좌가 와도 거절하지 않고 토스에 보내지 않는다. 둘 다 CANCELED")
+    void refundAccountIsNotSentWhenNotRequired() {
+        // given
+        Product product = saveProduct(10);
+        Order card = saveOrder(product, 2);
+        approve(card);
+        Order beforeDeposit = saveOrder(product, 2);
+        issueVirtualAccount(beforeDeposit);
+
+        // when
+        PaymentResponse cardCanceled = cancelFacade.cancel(card.getId(), "k1", REASON, REFUND_ACCOUNT);
+        PaymentResponse beforeDepositCanceled = cancelFacade.cancel(beforeDeposit.getId(), "k2", REASON, REFUND_ACCOUNT);
+
+        // then
+        assertThat(cardCanceled.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(beforeDepositCanceled.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(fakePaymentClient.cancelRefundAccounts()).containsExactly(Optional.empty(), Optional.empty());
+    }
+
+    /**
+     * 가상계좌 발급 후 입금 확정까지 만든다. 발급은 실제 흐름으로, 입금 확정은 입금 대사가 부르는 도메인 메서드(confirmDeposit)로 한다.
+     * 입금 대사를 실제로 돌리려면 확정 대기 5분을 기다려야 해서, 그 흐름은 {@code DepositReconciliationTest}가 맡는다.
+     */
+    private PaymentResponse depositedVirtualAccount(Order order) {
+        PaymentResponse issued = issueVirtualAccount(order);
+        transactionTemplate.executeWithoutResult(status -> {
+            Order found = orderRepository.findByIdForUpdate(order.getId()).orElseThrow();
+            found.confirmDeposit();
+            paymentRepository.findByOrderId(order.getId()).orElseThrow().confirmDeposit(order.getTotalPrice());
+        });
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.PAID);
+        assertThat(paymentStatus(order)).as("준비 확인").isEqualTo(PaymentStatus.APPROVED);
+        return issued;
     }
 
     /** 가상계좌 발급까지 실제 흐름으로 진행한다. 준비가 끝나면 가짜 PG를 초기화해 호출 횟수는 취소가 부른 것만 센다. */

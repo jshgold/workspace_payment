@@ -220,4 +220,36 @@ class PaymentEntityTest {
         assertThat(approved.returnsToWaitingForDepositWhenCancelFails()).isFalse();
         assertThatThrownBy(requested::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    @DisplayName("취소에 환불 계좌가 필요한 것은 입금된 가상계좌(VIRTUAL_ACCOUNT + APPROVED)뿐이다. 카드 APPROVED, 가상계좌 WAITING_FOR_DEPOSIT은 필요 없다 (5-4 결정 10)")
+    void requiresRefundAccountOnlyAfterDeposit() {
+        // given
+        Payment deposited = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        deposited.markWaitingForDeposit();
+        deposited.confirmDeposit(20_000L);
+        Payment waiting = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        waiting.markWaitingForDeposit();
+        Payment card = requested(PaymentMethod.CARD);
+        card.approve(20_000L);
+
+        // when // then
+        assertThat(deposited.requiresRefundAccountToCancel()).isTrue();
+        assertThat(waiting.requiresRefundAccountToCancel()).isFalse();
+        assertThat(card.requiresRefundAccountToCancel()).isFalse();
+    }
+
+    @Test
+    @DisplayName("환불 계좌는 계좌번호가 '-' 없는 숫자 20자 이하, 은행 코드·예금주 필수이고, 문자열로 찍을 때 계좌번호 끝 4자리 외에는 가린다")
+    void refundReceiveAccount() {
+        // given
+        RefundReceiveAccount account = new RefundReceiveAccount("088", "12345678901234", "홍길동");
+
+        // when // then
+        assertThat(account.toString()).doesNotContain("12345678901234").doesNotContain("홍길동").contains("****1234");
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", "123-456", "홍길동")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", "1".repeat(21), "홍길동")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefundReceiveAccount(" ", "1234", "홍길동")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", "1234", " ")).isInstanceOf(IllegalArgumentException.class);
+    }
 }

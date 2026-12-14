@@ -16,6 +16,7 @@ import com.payment.payment.domain.PaymentCancelDeclinedException;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PaymentTimeoutException;
 import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.RefundReceiveAccount;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -58,7 +59,7 @@ class TossPaymentClientCancelTest {
     }
 
     @Test
-    @DisplayName("취소 요청은 paymentKey를 경로에, 사유를 cancelReason에, 받은 PG 멱등키를 Idempotency-Key 헤더에 담아 POST하고 금액은 보내지 않는다(전액 취소)")
+    @DisplayName("취소 요청은 paymentKey를 경로에, 사유를 cancelReason에, 받은 PG 멱등키를 Idempotency-Key 헤더에 담아 POST하고 금액은 보내지 않는다(전액 취소). 환불 계좌가 없으면 refundReceiveAccount 필드도 보내지 않는다")
     void sendsCancelRequest() {
         // given
         server.expect(requestTo(CANCEL_URL))
@@ -66,12 +67,37 @@ class TossPaymentClientCancelTest {
                 .andExpect(header("Idempotency-Key", "cancel-1"))
                 .andExpect(jsonPath("$.cancelReason").value("단순 변심"))
                 .andExpect(jsonPath("$.cancelAmount").doesNotExist())
+                .andExpect(jsonPath("$.refundReceiveAccount").doesNotExist())
                 .andRespond(withSuccess("""
                         {"paymentKey":"payment-key-1","status":"CANCELED"}
                         """, MediaType.APPLICATION_JSON));
 
         // when
         PgCancelResult result = client.cancel(PAYMENT_KEY, "단순 변심", "cancel-1");
+
+        // then
+        assertThat(result.alreadyCanceled()).isFalse();
+        server.verify();
+    }
+
+    @Test
+    @DisplayName("환불 계좌를 받으면 토스 필드 이름(refundReceiveAccount.bank, accountNumber, holderName)으로 본문에 담는다 (5-4 결정 10)")
+    void sendsRefundReceiveAccount() {
+        // given
+        server.expect(requestTo(CANCEL_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.cancelReason").value("단순 변심"))
+                .andExpect(jsonPath("$.refundReceiveAccount.bank").value("088"))
+                .andExpect(jsonPath("$.refundReceiveAccount.accountNumber").value("12345678901234"))
+                .andExpect(jsonPath("$.refundReceiveAccount.holderName").value("홍길동"))
+                .andExpect(jsonPath("$.refundReceiveAccount.bankCode").doesNotExist())
+                .andRespond(withSuccess("""
+                        {"paymentKey":"payment-key-1","status":"CANCELED"}
+                        """, MediaType.APPLICATION_JSON));
+
+        // when
+        PgCancelResult result = client.cancel(PAYMENT_KEY, "단순 변심", "cancel-1",
+                new RefundReceiveAccount("088", "12345678901234", "홍길동"));
 
         // then
         assertThat(result.alreadyCanceled()).isFalse();

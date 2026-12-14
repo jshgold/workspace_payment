@@ -36,6 +36,6 @@ public class PaymentCancelController {
             @Size(max = Payment.IDEMPOTENCY_KEY_MAX_LENGTH, message = "Idempotency-Key는 100자 이하여야 합니다.")
             String idempotencyKey,
             @Valid @RequestBody CancelPaymentRequest request) {
-        return ResponseEntity.ok(paymentCancelFacade.cancel(orderId, idempotencyKey, request.reason()));
+        return ResponseEntity.ok(paymentCancelFacade.cancel(orderId, idempotencyKey, request.reason(), request.toRefundReceiveAccount()));
     }
 }

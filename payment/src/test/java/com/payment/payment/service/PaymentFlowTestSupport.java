@@ -28,6 +28,7 @@ import com.payment.payment.domain.PaymentClient;
 import com.payment.payment.domain.PaymentGatewayException;
 import com.payment.payment.domain.PgApproveRequest;
 import com.payment.payment.domain.PgCancelResult;
+import com.payment.payment.domain.RefundReceiveAccount;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PaymentDeclinedException;
@@ -431,8 +432,9 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
             }
 
             @Override
-            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey) {
-                return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey);
+            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey,
+                                         RefundReceiveAccount refundReceiveAccount) {
+                return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey, refundReceiveAccount);
             }
 
             @Override

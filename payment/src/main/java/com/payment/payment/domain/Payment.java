@@ -222,6 +222,14 @@ public class Payment {
     }
 
     /**
+     * 취소에 환불 계좌가 필요한지. 입금된 가상계좌({@code VIRTUAL_ACCOUNT} + {@code APPROVED})만 필요하다. (5-4 결정 10)
+     * 카드는 토스가 카드로 돌려주고, 입금 전({@code WAITING_FOR_DEPOSIT})은 돌려줄 돈이 없다.
+     */
+    public boolean requiresRefundAccountToCancel() {
+        return this.method == PaymentMethod.VIRTUAL_ACCOUNT && this.status == PaymentStatus.APPROVED;
+    }
+
+    /**
      * 취소가 무산됐을 때 주문을 입금 대기로 돌려야 하는지. 주문은 어디서 취소를 시작했는지 기억하지 않으므로 Payment 상태로 정한다.
      * {@code WAITING_FOR_DEPOSIT}이면 입금 대기, {@code APPROVED}면 결제 완료로 돌아간다. (intent 5절, 5-4)
      *
