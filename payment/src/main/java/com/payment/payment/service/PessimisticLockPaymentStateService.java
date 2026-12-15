@@ -25,7 +25,6 @@ import com.payment.product.domain.ProductStockSnapshot;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,7 +48,7 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
     private final PaymentVirtualAccountRepository virtualAccountRepository;
     private final OrderStockService orderStockService;
     private final PaymentReplayer replayer;
-    private final ApplicationEventPublisher eventPublisher;
+    private final PaymentOutboxService outboxService;
 
     @Override
     @Transactional
@@ -110,8 +109,8 @@ public class PessimisticLockPaymentStateService implements PaymentStateService {
         order.markPaid();
         payment.approve(approveResult.approvedAmount());
 
-        // 처리는 커밋 뒤(AFTER_COMMIT)라서, 이 트랜잭션이 롤백되면 이벤트는 버려진다.
-        eventPublisher.publishEvent(new PaymentCompletedEvent(
+        // 결제 완료와 같은 트랜잭션에서 Outbox 행을 남긴다. 함께 커밋되고, 롤백되면 행도 없다. (phase-06 6-1)
+        outboxService.recordPaymentCompleted(new PaymentCompletedEvent(
                 orderId, payment.getId(), payment.getPaymentKey(), payment.getAmount()));
         return PaymentResponse.of(order, payment);
     }

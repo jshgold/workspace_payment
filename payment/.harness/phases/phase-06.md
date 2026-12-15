@@ -16,15 +16,25 @@
 - [ ] **6-1. 결제 완료 Outbox + 슬랙 알림**
   - **시작 전에 정할 것**
     - 슬랙 알림을 무엇으로 볼지: 고객 결제 완료 알림(문자·알림톡)의 대역(추천, 유실되면 고객 문의가 생긴다) / 운영 채널 알림
+      - **결정 (2026-12-15):** 고객 결제 완료 알림의 대역
     - Kafka를 이 작업에서 띄울지, Outbox + 폴링 워커가 슬랙을 직접 부르는 것부터 할지 (`docker-compose.yml`, Testcontainers Kafka)
       - **결정 (2026-12-15):** 6-1은 Kafka 없이 결제 완료 → Outbox → 워커가 슬랙 직접 호출. Kafka는 6-2(결제 완료 → Outbox → Kafka → 슬랙·배송 소비자 그룹)
     - 메시지 키와 순서 보장 단위(주문 id), 받는 쪽 멱등 처리 방법
+      - **결정 (2026-12-15):** 메시지 키는 주문 id. Outbox에 `UNIQUE(order_id, event_type)`
     - 슬랙 웹훅은 멱등키가 없다. 보낸 직후 "보냄" 표시 전에 죽으면 같은 알림이 두 번 찍힌다. 중복을 허용할지, 어디서 줄일지
+      - **결정 (2026-12-15):** 그 경우의 한 번 중복만 허용. 서버 한 대·워커 하나라 `SKIP LOCKED`·임대 없음
     - 슬랙 호출 실패(타임아웃, 5xx, 429) 재시도 횟수와 간격, 끝내 실패한 행의 처리
+      - **결정 (2026-12-15):** 종류 구분 없이 1분부터 두 배씩 최대 30분 간격, 10회 실패하면 `failed_at` 찍고 멈춤(사람이 SQL로 되돌림)
+    - (추가) Outbox 칼럼과 승인 직후 취소된 주문의 알림
+      - **결정 (2026-12-15):** `id`, `order_id`, `event_type`, `payload`, `created_at`, `published_at`, `attempt_count`, `next_attempt_at`, `failed_at`. 상태 enum 없음. 승인 직후 취소돼도 결제 완료 알림은 보낸다
+    - (추가) 구현 세부
+      - **결정 (2026-12-15):** 웹훅 URL이 없으면 `LogPaymentNotifier`로 대신 보냄 / 워커 5초·100건, 스케줄러 스레드 3 / 슬랙 타임아웃 연결 2초·읽기 5초 / 인덱스 `(published_at, failed_at, next_attempt_at)` (논의 문서 L절)
+    - 논의 경위: `docs/payment-outbox-discussion.md`, 결정 기록: `decisions.md`
   - 이벤트를 발행하는 곳은 우리 주문을 `PAID`로 바꾸는 세 경로다: 카드 승인(`PessimisticLockPaymentStateService.complete`), 승인 대사(`PaymentReconciliationStateService.confirmPaid`), 입금 확정(`PaymentReconciliationStateService.confirmDeposit`).
   - Outbox 행은 결제 완료와 **같은 트랜잭션**에서 INSERT한다. 사건 JSON(`payload`)과 전달 여부(`published_at`)를 담는다.
   - 전달은 최소 한 번(at-least-once)이다. 받는 쪽이 같은 메시지를 두 번 받아도 결과가 같아야 한다.
   - **완료 조건:** 결제 완료 커밋과 Outbox 기록이 한 트랜잭션에 묶이고, 워커가 죽었다 살아나도 이벤트가 유실되지 않고 중복 전달돼도 한 번만 처리된다(테스트로 확인). 실제 슬랙 발송은 수동 확인으로 기록한다.
+    - (2026-12-15, "슬랙 중복 허용 범위" 결정과 맞추기) 슬랙은 받는 쪽에서 중복을 거를 수 없으므로 "한 번만 처리"는 **Outbox 행이 주문당 하나(`UNIQUE`)이고, 보낸 행은 다시 보내지 않는 것**으로 확인한다. 보낸 직후 기록 전에 죽었을 때의 한 번 중복은 허용한다. 받는 쪽 멱등은 6-2(배송)에서 다시 본다
   - **학습 포인트:** `AFTER_COMMIT` 이벤트와 Outbox는 무엇이 다른가? 대사가 이미 있는데 Outbox가 따로 필요한 이유는 무엇인가? Payment 상태를 워커가 직접 읽는 방식(`notified_at` 칼럼)과 Outbox 테이블은 언제 갈리나(예: 승인 직후 취소)?
 
 - [ ] **6-2. Kafka 도입 (받는 쪽이 둘 이상일 때)**

@@ -26,7 +26,6 @@ import com.payment.payment.domain.PgVirtualAccount;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -54,7 +53,7 @@ public class PaymentReconciliationStateService {
     private final PaymentRepository paymentRepository;
     private final PaymentCancelRepository paymentCancelRepository;
     private final PaymentVirtualAccountRepository virtualAccountRepository;
-    private final ApplicationEventPublisher eventPublisher;
+    private final PaymentOutboxService outboxService;
 
     // ---- 대상 고르기 (락 없음) ----
 
@@ -118,14 +117,14 @@ public class PaymentReconciliationStateService {
         correctMethod(payment, method);
         order.confirmPaidByReconciliation();
         payment.confirmApprovedByReconciliation(approvedAmount);
-        eventPublisher.publishEvent(new PaymentCompletedEvent(
+        outboxService.recordPaymentCompleted(new PaymentCompletedEvent(
                 orderId, payment.getId(), payment.getPaymentKey(), payment.getAmount()));
         return true;
     }
 
     /**
      * 승인 응답을 놓친 사이 가상계좌가 발급됐다. WAITING_FOR_DEPOSIT / WAITING_FOR_DEPOSIT + 계좌 행. (5-4)
-     * 재고는 선차감 그대로 쥔다. 돈이 들어온 것이 아니므로 결제 완료 이벤트는 내지 않는다.
+     * 재고는 선차감 그대로 쥔다. 돈이 들어온 것이 아니므로 결제 완료 Outbox 행은 남기지 않는다.
      * {@code secret}은 승인 응답에만 있으므로 NULL로 남긴다. 이 주문의 웹훅은 비교 없이 대사 조회로 처리한다. (결정 9)
      *
      * @param method 조회 응답의 결제수단. 저장한 값과 다르면 응답을 따르고 {@code log.error}를 남긴다
@@ -233,7 +232,7 @@ public class PaymentReconciliationStateService {
 
     /**
      * 입금 확정 대기를 지나도 DONE이다. 주문 PAID, Payment APPROVED(승인 금액 기록). 재고는 결제 시작에서 이미 차감했다.
-     * 카드 대사의 PAID 확정과 같이 결제 완료 이벤트를 낸다.
+     * 카드 대사의 PAID 확정과 같이 결제 완료 Outbox 행을 남긴다.
      */
     @Transactional
     public boolean confirmDeposit(DepositReconcileTarget target, long depositedAmount) {
@@ -245,7 +244,7 @@ public class PaymentReconciliationStateService {
         order.confirmDeposit();
         payment.confirmDeposit(depositedAmount);
         clearCheckRequested(target, LocalDateTime.now());
-        eventPublisher.publishEvent(new PaymentCompletedEvent(
+        outboxService.recordPaymentCompleted(new PaymentCompletedEvent(
                 target.orderId(), payment.getId(), payment.getPaymentKey(), payment.getAmount()));
         return true;
     }
