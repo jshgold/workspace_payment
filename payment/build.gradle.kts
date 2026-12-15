@@ -39,6 +39,9 @@ dependencies {
 
     // Redis 스핀락 (phase-02 2-7+). 스타터 없이 클라이언트만 쓰고 RedisSpinLockExecutor가 직접 관리한다. 버전은 Boot BOM이 관리.
     implementation("io.lettuce:lettuce-core")
+
+    // 승인 쪽 서킷 브레이커 (phase-05 5-5). Boot starter 없이 코어만 쓰고 PgApproveCircuitBreaker가 직접 만든다.
+    implementation("io.github.resilience4j:resilience4j-circuitbreaker:2.3.0")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     // QueryDSL
