@@ -47,6 +47,10 @@ import org.springframework.stereotype.Service;
  * <p>
  * PG 승인·보상 취소가 결과 모름이면 같은 PG 멱등키로 1번 다시 묻는다({@link PgRetry}). 승인 키는 주문번호로 만들고
  * ({@link PgApproveRequest#idempotencyKey()}), 보상 취소 키는 시도 기록이 없으므로 호출마다 새로 만든다. (phase-04 4-5)
+ * <p>
+ * 승인 서킷 브레이커({@link PgApproveCircuitBreaker})는 토스 호출을 감싸지 않는다. 허가는 1번(결제 시작) 앞에서 받고,
+ * 결과는 2번(PG 승인 호출) 직후에 알린다. 토스 호출만 감싸면 1번이 커밋된 뒤 서킷 거절이 나와, 아래 "알 수 없는 예외"로
+ * 분류돼 우리 주문이 PAYMENT_UNKNOWN이 된다. 3번(우리 DB 반영) 실패와 보상 취소는 서킷에 세지 않는다. (phase-05 5-5)
  */
 @Slf4j
 @Service
@@ -55,18 +59,27 @@ public class PaymentFacade {
     private final PaymentStateService paymentStateService;
     private final PaymentClient paymentClient;
     private final Duration pgRetryDelay;
+    private final PgApproveCircuitBreaker approveCircuit;
 
     @Autowired
     public PaymentFacade(PaymentStateService paymentStateService, PaymentClient paymentClient,
-                         @Value("${app.pg.retry-delay:200ms}") Duration pgRetryDelay) {
+                         @Value("${app.pg.retry-delay:200ms}") Duration pgRetryDelay,
+                         PgApproveCircuitBreaker approveCircuit) {
         this.paymentStateService = paymentStateService;
         this.paymentClient = paymentClient;
         this.pgRetryDelay = pgRetryDelay;
+        this.approveCircuit = approveCircuit;
     }
 
-    /** 테스트에서 직접 만들 때 쓴다. 재시도 전에 기다리지 않는다. */
+    /** 테스트에서 직접 만들 때 쓴다. 재시도 전에 기다리지 않고, 서킷 브레이커는 끈다(항상 허가). */
     public PaymentFacade(PaymentStateService paymentStateService, PaymentClient paymentClient) {
-        this(paymentStateService, paymentClient, Duration.ZERO);
+        this(paymentStateService, paymentClient, PgApproveCircuitBreaker.disabled());
+    }
+
+    /** 서킷 브레이커 테스트에서 직접 만들 때 쓴다. 재시도 전에 기다리지 않는다. */
+    public PaymentFacade(PaymentStateService paymentStateService, PaymentClient paymentClient,
+                         PgApproveCircuitBreaker approveCircuit) {
+        this(paymentStateService, paymentClient, Duration.ZERO, approveCircuit);
     }
 
     public PaymentResponse approve(Long orderId, String idempotencyKey, long requestedAmount, String paymentKey,
@@ -82,12 +95,19 @@ public class PaymentFacade {
             throw new IllegalArgumentException("결제수단은 필수입니다.");
         }
 
+        // 서킷이 열려 있으면 결제 시작 트랜잭션 전에 거절한다. 토스를 부르지 않았으니 시도로 기록하지 않는다.
+        // 우리 주문은 PENDING, 재고는 그대로라 같은 주문·같은 키로 다시 누르면 처음부터 진행된다. (5-5)
+        if (!approveCircuit.tryAcquirePermission()) {
+            log.warn("승인 서킷이 열려 있어 토스를 부르지 않고 거절한다. orderId={}, state={}", orderId, approveCircuit.state());
+            throw new BusinessException(ErrorCode.PAYMENT_GATEWAY_UNAVAILABLE);
+        }
+
         // [측정 전용] 구간별 소요 시간 기록. 흐름에는 영향이 없다. (PaymentSegmentTimer)
         PaymentSegmentTimer.start(orderId);
         String result = "FAIL";
         try {
-            StartPayingResult started = PaymentSegmentTimer.time("startPaying", () -> paymentStateService.startPaying(
-                    new StartPayingCommand(orderId, idempotencyKey, requestedAmount, paymentKey, method)));
+            StartPayingResult started = startPaying(
+                    new StartPayingCommand(orderId, idempotencyKey, requestedAmount, paymentKey, method));
 
             PaymentResponse response = switch (started) {
                 case StartPayingResult.Replayed replayed -> {
@@ -104,6 +124,24 @@ public class PaymentFacade {
         } finally {
             PaymentSegmentTimer.finish(result);
         }
+    }
+
+    /**
+     * 결제 시작이 토스를 부르지 않고 끝나면(재전송 응답, PG 호출 전 거절, 예외) 받은 서킷 허가를 돌려준다.
+     * 돌려주지 않으면 반열기의 시험 허가가 결과 없이 사라져 서킷이 반열기에 갇힌다.
+     */
+    private StartPayingResult startPaying(StartPayingCommand command) {
+        StartPayingResult started;
+        try {
+            started = PaymentSegmentTimer.time("startPaying", () -> paymentStateService.startPaying(command));
+        } catch (RuntimeException e) {
+            approveCircuit.releasePermission();
+            throw e;
+        }
+        if (!(started instanceof StartPayingResult.Proceed)) {
+            approveCircuit.releasePermission();
+        }
+        return started;
     }
 
     private PaymentResponse approveWithPg(PaymentTarget target, String paymentKey) {
@@ -123,20 +161,34 @@ public class PaymentFacade {
         return complete(target.orderId(), approveResult);
     }
 
+    /**
+     * 서킷에는 재시도까지 끝난 최종 결과를 1번 알린다. 토스가 응답했으면(승인, 거절, 키 오류) 성공,
+     * 응답하지 않았으면(결과 모름, 연결 실패) 실패로 센다. 거절을 실패로 세면 카드 거절이 몰릴 때 멀쩡한 토스를 막는다. (5-5)
+     */
     private PgApproveResult requestApproval(PaymentTarget target, String paymentKey) {
+        long startedAt = System.nanoTime();
         try {
             PgApproveRequest request = new PgApproveRequest(target.orderNo(), paymentKey, target.amount());
-            return PaymentSegmentTimer.time("pgApprove", () -> PgRetry.onceOnUnknown(
+            PgApproveResult approveResult = PaymentSegmentTimer.time("pgApprove", () -> PgRetry.onceOnUnknown(
                     pgRetryDelay, "승인", target.orderId(), () -> paymentClient.approve(request)));
+            approveCircuit.recordResponded(System.nanoTime() - startedAt);
+            return approveResult;
         } catch (PaymentDeclinedException e) {
+            approveCircuit.recordResponded(System.nanoTime() - startedAt);
             recordFailure(target.orderId(), ErrorCode.PAYMENT_DECLINED, null);
             throw e;
         } catch (PaymentGatewayException e) {
             // 요청이 PG에 닿지 않았음이 확실한 연동 오류(연결 실패, 인증 오류 등). 돈이 나가지 않았다.
+            if (e.isConnectionFailure()) {
+                approveCircuit.recordNoResponse(System.nanoTime() - startedAt, e);
+            } else {
+                approveCircuit.recordResponded(System.nanoTime() - startedAt);
+            }
             recordFailure(target.orderId(), ErrorCode.PAYMENT_GATEWAY_ERROR, null);
             throw e;
         } catch (RuntimeException e) {
             // 타임아웃·5xx·알 수 없는 예외는 승인 여부를 모른다. 실패로 확정하면 승인된 결제를 놓칠 수 있다.
+            approveCircuit.recordNoResponse(System.nanoTime() - startedAt, e);
             recordUnknown(target.orderId(), null, null, e);
             throw e;
         }

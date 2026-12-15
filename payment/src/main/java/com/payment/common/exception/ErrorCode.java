@@ -48,7 +48,9 @@ public enum ErrorCode {
     /** 입금 전 취소 요청인데 입금 확인 중이다(웹훅 확인 요청 또는 입금 대사가 DONE을 봄). 시도가 아니므로 기록하지 않는다. (5-4 결정 8) */
     DEPOSIT_CHECK_IN_PROGRESS(HttpStatus.CONFLICT, "PAYMENT_015", "입금을 확인하고 있습니다. 잠시 후 다시 확인해주세요."),
     /** 입금된 가상계좌 결제를 환불 계좌 없이 취소하려 했다. PG를 부르지 않고 시도로 기록하지 않는다. (5-4 결정 10) */
-    REFUND_ACCOUNT_REQUIRED(HttpStatus.BAD_REQUEST, "PAYMENT_016", "입금된 가상계좌 결제를 취소하려면 환불받을 계좌가 필요합니다.");
+    REFUND_ACCOUNT_REQUIRED(HttpStatus.BAD_REQUEST, "PAYMENT_016", "입금된 가상계좌 결제를 취소하려면 환불받을 계좌가 필요합니다."),
+    /** 승인 서킷 브레이커가 열려 토스를 부르지 않고 거절했다. 시도로 기록하지 않으므로 우리 주문은 PENDING 그대로다. (5-5) */
+    PAYMENT_GATEWAY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "PAYMENT_017", "결제사 장애로 지금은 결제할 수 없습니다. 결제는 진행되지 않았습니다. 잠시 후 다시 시도해주세요.");
 
     private final HttpStatus status;
     private final String code;

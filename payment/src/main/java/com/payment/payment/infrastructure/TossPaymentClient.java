@@ -112,7 +112,7 @@ public class TossPaymentClient implements PaymentClient {
     static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
     /** 연결 실패를 {@link PaymentGatewayException}으로 알릴 때 쓰는 우리 쪽 코드. (PG가 준 코드가 아니다) */
-    static final String CONNECTION_FAILED = "CONNECTION_FAILED";
+    static final String CONNECTION_FAILED = PaymentGatewayException.CONNECTION_FAILED;
 
     private final RestClient tossRestClient;
 

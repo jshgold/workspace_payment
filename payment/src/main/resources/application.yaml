@@ -36,6 +36,14 @@ app:
     deposit-expiration-grace: 10m  # 입금 대사: due_date + 이만큼 지나야 만료 판정 (토스 입금 반영 지연을 덮음)
   pg:
     retry-delay: 200ms      # PG 결과 모름일 때 같은 PG 멱등키로 1번 다시 묻기 전 대기 (phase-04 4-5, 근거 없는 초기값)
+    circuit-breaker:        # 승인 쪽 서킷 브레이커 (phase-05 5-5, 운영 근거 없는 초기값)
+      sliding-window-size: 10        # 최근 승인 호출 10건으로 판단 (재시도 포함 고객 요청 1건 = 1건)
+      minimum-number-of-calls: 5     # 5건이 모이기 전에는 열지 않음
+      failure-rate-threshold: 50     # 결과 모름·연결 실패 비율(%)이 이 이상이면 열림
+      permitted-calls-in-half-open: 3
+      open-wait-initial: 1m          # 처음 열리면 1분, 반열기 시험이 실패할 때마다 두 배
+      open-wait-multiplier: 2
+      open-wait-max: 5m
   expiration:
     threshold: 30m          # 주문 생성 후 (토스 결제 유효 30분을 위젯 표시부터로 봄)
     interval: 5m
