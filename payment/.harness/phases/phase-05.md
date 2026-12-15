@@ -11,16 +11,6 @@
 
 - 5-1 ~ 5-5 완료. 원문은 `.harness/phases/phase-5-done.md`
 
-- [ ] **5-6. Kafka / Transactional Outbox**
-  - **시작 전에 정할 것**
-    - phase-04 회고 질문의 답: 결제 완료 이벤트와 보상 취소 재시도 중 무엇을 먼저 Outbox로 옮기나
-    - Kafka를 실제로 띄울지, Outbox + 폴링 워커만 먼저 만들지 (`docker-compose.yml`, Testcontainers Kafka)
-    - 메시지 키와 순서 보장 단위(주문 id), 컨슈머 멱등 처리 방법
-  - 지금 `PaymentCompletedEvent`는 `AFTER_COMMIT` 리스너(`PaymentCompletedEventListener`)로 처리한다. 커밋 직후 서버가 죽으면 이벤트가 사라진다. 이것을 같은 트랜잭션의 Outbox INSERT로 바꾸는 것부터 시작한다. (ARCHITECTURE 5-3)
-  - 전달은 최소 한 번(at-least-once)이다. 컨슈머가 같은 메시지를 두 번 받아도 결과가 같아야 한다.
-  - **완료 조건:** 결제 완료 커밋과 Outbox 기록이 한 트랜잭션에 묶이고, 워커가 죽었다 살아나도 이벤트가 유실되지 않고 중복 전달돼도 한 번만 처리된다(테스트로 확인).
-  - **학습 포인트:** `AFTER_COMMIT` 이벤트와 Outbox는 무엇이 다른가? 대사가 이미 있는데 Outbox가 따로 필요한 이유는 무엇인가?
-
 ---
 
 **Phase 완료 후 스스로 답해볼 것**
