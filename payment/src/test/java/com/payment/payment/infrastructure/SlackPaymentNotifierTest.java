@@ -1,0 +1,100 @@
+package com.payment.payment.infrastructure;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalToJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.net.ServerSocket;
+import java.time.Duration;
+
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.payment.payment.domain.PaymentCompletedEvent;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * 슬랙 웹훅 호출(phase-06 6-1)을 WireMock으로 검증한다. 워커는 실패 종류를 나누지 않으므로,
+ * 성공이면 예외가 없고 그 밖(4xx, 5xx·429, 읽기 타임아웃, 연결 실패)은 모두 예외를 던지는지만 본다.
+ */
+class SlackPaymentNotifierTest {
+
+    private static final String PATH = "/services/T000/B000/XXXX";
+    private static final PaymentCompletedEvent EVENT = new PaymentCompletedEvent(7L, 3L, "payment-key-7", 20_000L);
+    private static final Duration READ_TIMEOUT = Duration.ofMillis(300);
+
+    private WireMockServer wireMock;
+
+    @BeforeEach
+    void startWireMock() {
+        wireMock = new WireMockServer(wireMockConfig().dynamicPort());
+        wireMock.start();
+    }
+
+    @AfterEach
+    void stopWireMock() {
+        wireMock.stop();
+    }
+
+    @Test
+    @DisplayName("슬랙 200 ok: 예외 없이 끝나고, 본문 text에 주문·결제·금액이 담긴 POST가 1번 간다")
+    void success() {
+        // given
+        wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(200).withBody("ok")));
+
+        // when // then
+        assertThatCode(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).doesNotThrowAnyException();
+        wireMock.verify(1, postRequestedFor(urlEqualTo(PATH))
+                .withRequestBody(equalToJson("{\"text\":\"[결제 완료] 주문 7, 결제 3, 금액 20,000원\"}")));
+    }
+
+    @ParameterizedTest(name = "HTTP {0}")
+    @ValueSource(ints = {400, 403, 404, 429, 500, 503})
+    @DisplayName("슬랙이 2xx가 아닌 응답(거절·한도 초과·장애)을 주면 예외를 던진다. 워커가 실패로 세어 다시 보낸다")
+    void nonSuccessThrows(int status) {
+        // given
+        wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(status).withBody("error")));
+
+        // when // then
+        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    @DisplayName("슬랙이 읽기 타임아웃(300ms)보다 늦게 응답하면 기다리지 않고 예외를 던진다")
+    void readTimeoutThrows() {
+        // given
+        wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(200).withFixedDelay(1_000)));
+
+        // when // then
+        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+    }
+
+    @Test
+    @DisplayName("아무도 듣지 않는 포트(연결 실패)면 예외를 던진다")
+    void connectionRefusedThrows() throws IOException {
+        // given
+        int closedPort;
+        try (ServerSocket socket = new ServerSocket(0)) {
+            closedPort = socket.getLocalPort();
+        }
+
+        // when // then
+        assertThatThrownBy(() -> notifier("http://localhost:" + closedPort + PATH).notifyPaid(EVENT))
+                .isInstanceOf(RuntimeException.class);
+    }
+
+    private static SlackPaymentNotifier notifier(String webhookUrl) {
+        return new SlackNotificationConfig().slackPaymentNotifier(
+                new SlackNotificationProperties(webhookUrl, Duration.ofSeconds(1), READ_TIMEOUT));
+    }
+}

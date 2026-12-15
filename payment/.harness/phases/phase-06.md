@@ -27,6 +27,8 @@
       - **결정 (2026-12-15):** 종류 구분 없이 1분부터 두 배씩 최대 30분 간격, 10회 실패하면 `failed_at` 찍고 멈춤(사람이 SQL로 되돌림)
     - (추가) Outbox 칼럼과 승인 직후 취소된 주문의 알림
       - **결정 (2026-12-15):** `id`, `order_id`, `event_type`, `payload`, `created_at`, `published_at`, `attempt_count`, `next_attempt_at`, `failed_at`. 상태 enum 없음. 승인 직후 취소돼도 결제 완료 알림은 보낸다
+    - (추가) 구현 세부
+      - **결정 (2026-12-15):** 웹훅 URL이 없으면 `LogPaymentNotifier`로 대신 보냄 / 워커 5초·100건, 스케줄러 스레드 3 / 슬랙 타임아웃 연결 2초·읽기 5초 / 인덱스 `(published_at, failed_at, next_attempt_at)` (논의 문서 L절)
     - 논의 경위: `docs/payment-outbox-discussion.md`, 결정 기록: `decisions.md`
   - 이벤트를 발행하는 곳은 우리 주문을 `PAID`로 바꾸는 세 경로다: 카드 승인(`PessimisticLockPaymentStateService.complete`), 승인 대사(`PaymentReconciliationStateService.confirmPaid`), 입금 확정(`PaymentReconciliationStateService.confirmDeposit`).
   - Outbox 행은 결제 완료와 **같은 트랜잭션**에서 INSERT한다. 사건 JSON(`payload`)과 전달 여부(`published_at`)를 담는다.

@@ -1,8 +1,8 @@
 package com.payment.payment.domain;
 
 /**
- * 결제가 완료(Order PAID, Payment 저장)됐다는 도메인 이벤트.
- * 결제 트랜잭션 안에서 발행되지만, 후처리는 그 트랜잭션이 커밋된 뒤에만 실행된다. (3-6)
+ * 결제가 완료(우리 주문 PAID, Payment APPROVED)됐다는 사건. Outbox {@code payload}(JSON)의 형태다. (phase-06 6-1)
+ * 결제 완료 트랜잭션에서 Outbox 행으로 함께 커밋되고, 워커가 읽어 알림으로 보낸다.
  */
 public record PaymentCompletedEvent(Long orderId, Long paymentId, String paymentKey, long amount) {
 }

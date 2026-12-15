@@ -19,7 +19,7 @@ spring:
   task:
     scheduling:
       pool:
-        size: 2   # 대사와 만료가 서로 기다리지 않게
+        size: 3   # 대사·만료·Outbox 워커가 서로 기다리지 않게 (phase-06 6-1)
 
 # 대사·만료 (phase-04 4-4, intent 8절). 모두 운영 근거 없는 초기값이다. 회차 로그를 보고 조정한다.
 app:
@@ -49,3 +49,15 @@ app:
     interval: 5m
     batch-size: 500
     max-round-duration: 50s
+  # 결제 완료 Outbox 워커 (phase-06 6-1, 운영 근거 없는 초기값)
+  outbox:
+    interval: 5s            # 고객 결제 완료 알림의 대역이라 짧게
+    batch-size: 100
+    initial-backoff: 1m     # 슬랙 실패 시 1분부터 두 배씩
+    max-backoff: 30m
+    max-attempts: 10        # 10회 실패(약 2시간 반)하면 failed_at을 찍고 멈춤
+  notification:
+    slack:
+      webhook-url: ${SLACK_WEBHOOK_URL:}   # 시크릿. 비어 있으면 슬랙 대신 로그(LogPaymentNotifier)
+      connect-timeout: 2s
+      read-timeout: 5s
