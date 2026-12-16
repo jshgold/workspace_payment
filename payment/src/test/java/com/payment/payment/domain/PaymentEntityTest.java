@@ -252,4 +252,70 @@ class PaymentEntityTest {
         assertThatThrownBy(() -> new RefundReceiveAccount(" ", "1234", "홍길동")).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new RefundReceiveAccount("088", "1234", " ")).isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    @DisplayName("취소 무산 시 돌아갈 곳은 취소가 진행될 수 있는 Payment(WAITING_FOR_DEPOSIT, APPROVED)만 답한다. UNKNOWN·FAILED·CANCELED(카드·가상계좌 모두)는 예외")
+    void returnStatusWhenCancelFailsRejectsOtherStates() {
+        // given
+        Payment unknown = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        unknown.markUnknown(ErrorCode.PAYMENT_TIMEOUT, null);
+        Payment declined = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        declined.fail(ErrorCode.PAYMENT_DECLINED, null);
+        Payment expired = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        expired.markWaitingForDeposit();
+        expired.expireDeposit();
+        Payment canceledBeforeDeposit = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        canceledBeforeDeposit.markWaitingForDeposit();
+        canceledBeforeDeposit.cancel();
+        Payment canceledCard = requested(PaymentMethod.CARD);
+        canceledCard.approve(20_000L);
+        canceledCard.cancel();
+
+        // when // then
+        assertThatThrownBy(unknown::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(declined::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(expired::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(canceledBeforeDeposit::returnsToWaitingForDepositWhenCancelFails)
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(canceledCard::returnsToWaitingForDepositWhenCancelFails).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    @DisplayName("가상계좌라도 입금되지 않은 Payment(REQUESTED, FAILED, CANCELED)는 취소에 환불 계좌가 필요 없다. 필요한 것은 APPROVED뿐")
+    void virtualAccountNotApprovedDoesNotRequireRefundAccount() {
+        // given
+        Payment requested = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        Payment expired = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        expired.markWaitingForDeposit();
+        expired.expireDeposit();
+        Payment declined = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        declined.fail(ErrorCode.PAYMENT_DECLINED, null);
+        Payment canceledAfterDeposit = requested(PaymentMethod.VIRTUAL_ACCOUNT);
+        canceledAfterDeposit.markWaitingForDeposit();
+        canceledAfterDeposit.confirmDeposit(20_000L);
+        canceledAfterDeposit.cancel();
+
+        // when // then
+        assertThat(requested.requiresRefundAccountToCancel()).isFalse();
+        assertThat(expired.requiresRefundAccountToCancel()).isFalse();
+        assertThat(declined.requiresRefundAccountToCancel()).isFalse();
+        assertThat(canceledAfterDeposit.requiresRefundAccountToCancel())
+                .as("입금 후 취소가 끝난 결제는 다시 취소하지 않으므로 계좌가 필요 없다").isFalse();
+    }
+
+    @Test
+    @DisplayName("환불 계좌번호는 숫자만 허용한다: 영문이 섞이거나 빈 문자열·null이면 거절하고, 숫자 정확히 20자는 허용한다")
+    void refundAccountNumberBoundary() {
+        // when
+        RefundReceiveAccount twenty = new RefundReceiveAccount("088", "1".repeat(20), "홍길동");
+
+        // then
+        assertThat(twenty.accountNumber()).hasSize(20);
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", "1234abcd5678", "홍길동"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", "", "홍길동"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new RefundReceiveAccount("088", null, "홍길동"))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }

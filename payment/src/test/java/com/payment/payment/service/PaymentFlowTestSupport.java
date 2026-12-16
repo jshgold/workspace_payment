@@ -119,6 +119,60 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         assertThat(stock(product)).isEqualTo(3);
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
         assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        // A1: 우리 Payment가 REQUESTED로 남는 버그를 잡는다
+        Payment payment = assertPayment(order, PaymentStatus.APPROVED, null);
+        assertThat(payment.getApprovedAmount()).as("토스 승인 금액 = 서버 금액").isEqualTo(2 * PRICE);
+        assertThat(payment.getMethod()).isEqualTo(PaymentMethod.CARD);
+        assertThat(payment.getPaymentKey()).isEqualTo("payment-key-1");
+    }
+
+    @Test
+    @DisplayName("우리 주문 PAID에 새 멱등키로 승인을 다시 요청하면 PAYMENT_IN_PROGRESS(409)로 거절하고, 토스 승인은 0번, 우리 Payment는 첫 시도 1건(APPROVED) 그대로, 재고 3 그대로다")
+    void newKeyOnPaidOrderIsInProgress() {
+        // given: 상품 1 × 재고 5, 수량 2. 키 "key-{주문id}"로 승인해 우리 주문 PAID, 재고 3
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        approve(order, "payment-key-1");
+        fakePaymentClient.reset();
+
+        // when: 다른 멱등키·다른 paymentKey로 같은 주문 승인
+        Throwable thrown = catchThrowable(() -> paymentFacade.approve(
+                order.getId(), "another-key", order.getTotalPrice(), "payment-key-2", PaymentMethod.CARD));
+
+        // then: decisions.md "같은 주문 중복 결제 요청 응답" — PAID는 PAYMENT_IN_PROGRESS (ORDER_NOT_PAYABLE 아님)
+        assertThat(thrown).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS));
+        assertThat(fakePaymentClient.approveCallCount()).as("토스를 다시 부르지 않는다").isZero();
+        assertThat(fakePaymentClient.cancelCallCount()).isZero();
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        assertThat(paymentRepository.count()).as("거절된 요청은 결제 시도를 추가하지 않는다").isEqualTo(1);
+        Payment payment = assertPayment(order, PaymentStatus.APPROVED, null);
+        assertThat(payment.getIdempotencyKey()).isEqualTo("key-" + order.getId());
+        assertThat(payment.getPaymentKey()).isEqualTo("payment-key-1");
+        assertThat(stock(product)).as("재고는 첫 결제에서 1번만 차감된다").isEqualTo(3);
+    }
+
+    @Test
+    @DisplayName("토스 승인 응답의 결제수단이 null(우리 결제수단에 없는 값)이면 요청 때 저장한 결제수단(CARD)을 그대로 두고, 우리 주문 PAID·우리 Payment APPROVED(승인 금액 기록), 재고 3이다")
+    void nullResponseMethodKeepsStoredMethod() {
+        // given: 상품 1 × 재고 5, 수량 2. 토스가 결제수단 없이(null) 서버 금액 그대로 승인한다
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        PaymentFacade facade = new PaymentFacade(stateService(), clientWithApprove(request ->
+                PgApproveResult.done("fake-" + request.paymentKey(), request.amount(), null)));
+
+        // when
+        PaymentResponse response = approve(facade, order, "payment-key-1");
+
+        // then: intent.md 4절 Payment.method, Payment.correctMethod(null)은 바꾸지 않는다
+        assertThat(response.orderStatus()).isEqualTo(OrderStatus.PAID);
+        assertThat(response.paymentStatus()).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+        Payment payment = assertPayment(order, PaymentStatus.APPROVED, null);
+        assertThat(payment.getMethod()).as("응답에 결제수단이 없으면 저장한 값을 유지한다").isEqualTo(PaymentMethod.CARD);
+        assertThat(payment.getApprovedAmount()).isEqualTo(2 * PRICE);
+        assertThat(stock(product)).isEqualTo(3);
+        assertThat(fakePaymentClient.cancelCallCount()).as("정상 결제이므로 보상 취소하지 않는다").isZero();
     }
 
     @Test
@@ -174,15 +228,18 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
     }
 
     @Test
-    @DisplayName("PG 승인 후 금액 불일치로 보상 취소하면 PG 승인이 취소되고, 주문과 결제 시도는 FAILED(승인 금액 기록)로 끝나며 재고는 복구된다")
+    @DisplayName("PG 승인 후 금액 불일치로 보상 취소하면 승인 응답의 거래 키로 PG 승인이 취소되고, 주문과 결제 시도는 FAILED(승인 금액 기록)로 끝나며 재고는 복구된다")
     void amountMismatchThenCompensate() {
         // given
         Product product = saveProduct(5);
         Order order = saveOrder(product, 2);
         fakePaymentClient.willApproveWithAmount(1L);
+        List<PgApproveResult> approveResults = new ArrayList<>();
+        List<String> cancelTargets = new ArrayList<>();
+        PaymentFacade facade = new PaymentFacade(stateService(), recordingClient(approveResults, cancelTargets));
 
         // when // then
-        assertThatThrownBy(() -> approve(order, "payment-key-1"))
+        assertThatThrownBy(() -> approve(facade, order, "payment-key-1"))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_AMOUNT_MISMATCH));
         assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
@@ -191,6 +248,11 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         Payment payment = assertPayment(order, PaymentStatus.FAILED, ErrorCode.PAYMENT_AMOUNT_MISMATCH);
         assertThat(payment.getApprovedAmount()).isEqualTo(1L);
         assertThat(stock(product)).isEqualTo(5);
+        // A2: 보상 취소 대상은 승인 응답의 거래 키(pgTransactionId)다. 가짜 PG에서는 fake-<UUID> (PaymentFacade.compensate)
+        assertThat(approveResults).hasSize(1);
+        String pgTransactionId = approveResults.getFirst().pgTransactionId();
+        assertThat(cancelTargets).containsExactly(pgTransactionId);
+        assertThat(fakePaymentClient.canceledTransactionIds()).containsExactly(pgTransactionId);
     }
 
     @Test
@@ -201,14 +263,22 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         Order order = saveOrder(product, 2);
         fakePaymentClient.willApproveWithAmount(1L);
         fakePaymentClient.willFailCancel();
+        List<PgApproveResult> approveResults = new ArrayList<>();
+        List<String> cancelTargets = new ArrayList<>();
+        PaymentFacade facade = new PaymentFacade(stateService(), recordingClient(approveResults, cancelTargets));
 
         // when // then
-        assertThatThrownBy(() -> approve(order, "payment-key-1"))
+        assertThatThrownBy(() -> approve(facade, order, "payment-key-1"))
                 .isInstanceOf(PaymentCancelDeclinedException.class);
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYMENT_UNKNOWN);
         Payment payment = assertPayment(order, PaymentStatus.UNKNOWN, ErrorCode.PAYMENT_CANCEL_FAILED);
         assertThat(payment.getApprovedAmount()).isEqualTo(1L);
         assertThat(stock(product)).isEqualTo(3);
+        // A2: 승인 1번, 보상 취소 1번(거절은 결과가 확정된 것이라 PgRetry가 다시 묻지 않는다), 대상은 승인 응답의 거래 키
+        assertThat(fakePaymentClient.approveCallCount()).isEqualTo(1);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        assertThat(approveResults).hasSize(1);
+        assertThat(cancelTargets).containsExactly(approveResults.getFirst().pgTransactionId());
     }
 
     @Test
@@ -379,6 +449,14 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
         long failed = orders.stream().filter(o -> orderStatus(o) == OrderStatus.FAILED).count();
         assertThat(paid).isEqualTo(1);
         assertThat(failed).isEqualTo(CONTENDING_ORDERS - 1);
+
+        // A3: 우리 Payment도 이긴 1건만 APPROVED, 진 9건은 FAILED(STOCK_NOT_AVAILABLE)
+        List<Payment> payments = paymentRepository.findAll();
+        assertThat(payments).filteredOn(p -> p.getStatus() == PaymentStatus.APPROVED).hasSize(1);
+        assertThat(payments)
+                .filteredOn(p -> p.getStatus() == PaymentStatus.FAILED
+                        && ErrorCode.STOCK_NOT_AVAILABLE.name().equals(p.getFailureCode()))
+                .hasSize(CONTENDING_ORDERS - 1);
     }
 
     private List<Throwable> approveConcurrently(List<Order> orders) throws InterruptedException {
@@ -434,6 +512,33 @@ public abstract class PaymentFlowTestSupport extends IntegrationTestSupport {
             @Override
             public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey,
                                          RefundReceiveAccount refundReceiveAccount) {
+                return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey, refundReceiveAccount);
+            }
+
+            @Override
+            public Optional<PgPaymentLookup> lookup(String paymentKey) {
+                return fakePaymentClient.lookup(paymentKey);
+            }
+        };
+    }
+
+    /**
+     * 가짜 PG에 그대로 넘기면서 승인 결과와 취소 대상 키를 기록하는 클라이언트.
+     * 가짜 PG는 실제로 취소된 거래만 기록하므로, 거절된 보상 취소의 대상 키는 여기서 본다.
+     */
+    private PaymentClient recordingClient(List<PgApproveResult> approveResults, List<String> cancelTargets) {
+        return new PaymentClient() {
+            @Override
+            public PgApproveResult approve(PgApproveRequest request) {
+                PgApproveResult result = fakePaymentClient.approve(request);
+                approveResults.add(result);
+                return result;
+            }
+
+            @Override
+            public PgCancelResult cancel(String paymentKey, String reason, String idempotencyKey,
+                                         RefundReceiveAccount refundReceiveAccount) {
+                cancelTargets.add(paymentKey);
                 return fakePaymentClient.cancel(paymentKey, reason, idempotencyKey, refundReceiveAccount);
             }
 

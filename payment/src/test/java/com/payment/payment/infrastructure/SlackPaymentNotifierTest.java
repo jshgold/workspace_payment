@@ -60,23 +60,25 @@ class SlackPaymentNotifierTest {
 
     @ParameterizedTest(name = "HTTP {0}")
     @ValueSource(ints = {400, 403, 404, 429, 500, 503})
-    @DisplayName("슬랙이 2xx가 아닌 응답(거절·한도 초과·장애)을 주면 예외를 던진다. 워커가 실패로 세어 다시 보낸다")
+    @DisplayName("슬랙이 2xx가 아닌 응답(거절·한도 초과·장애)을 주면 예외를 던진다(요청은 실제로 1번 나감). 워커가 실패로 세어 다시 보낸다")
     void nonSuccessThrows(int status) {
         // given
         wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(status).withBody("error")));
 
         // when // then
         assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+        wireMock.verify(1, postRequestedFor(urlEqualTo(PATH)));
     }
 
     @Test
-    @DisplayName("슬랙이 읽기 타임아웃(300ms)보다 늦게 응답하면 기다리지 않고 예외를 던진다")
+    @DisplayName("슬랙이 읽기 타임아웃(300ms)보다 늦게 응답하면 기다리지 않고 예외를 던진다(요청은 실제로 1번 나감)")
     void readTimeoutThrows() {
         // given
         wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(200).withFixedDelay(1_000)));
 
         // when // then
         assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+        wireMock.verify(1, postRequestedFor(urlEqualTo(PATH)));
     }
 
     @Test

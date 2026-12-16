@@ -135,22 +135,34 @@ class OrderTest {
     }
 
     @Test
-    @DisplayName("회원 ID 없음, 항목 없음, 수량 0 이하, 상품 없음은 IllegalArgumentException이다")
+    @DisplayName("회원 ID 없음, 항목 없음(빈 목록·null), 수량 0, 수량 음수, 상품 없음은 Order.create가 각각의 사유 메시지로 IllegalArgumentException을 던진다 (OrderLine 생성은 검증하지 않는다)")
     void createFailsWithInvalidArguments() {
-        // given
+        // given: OrderLine을 람다 밖에서 만든다. 여기서 예외가 나면 Order.create의 검증이 아니다.
         Product product = product(5);
+        List<OrderLine> validLines = List.of(new OrderLine(product, 1));
+        List<OrderLine> zeroQuantity = List.of(new OrderLine(product, 0));
+        List<OrderLine> negativeQuantity = List.of(new OrderLine(product, -1));
+        List<OrderLine> nullProduct = List.of(new OrderLine(null, 1));
 
         // when // then
-        assertThatThrownBy(() -> Order.create(null, List.of(new OrderLine(product, 1))))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> Order.create(null, validLines))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("회원 ID는 필수");
         assertThatThrownBy(() -> Order.create(1L, List.of()))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("1개 이상");
         assertThatThrownBy(() -> Order.create(1L, (List<OrderLine>) null))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(product, 0))))
-                .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(null, 1))))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("1개 이상");
+        assertThatThrownBy(() -> Order.create(1L, zeroQuantity))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("수량은 0보다 커야");
+        assertThatThrownBy(() -> Order.create(1L, negativeQuantity))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("수량은 0보다 커야");
+        assertThatThrownBy(() -> Order.create(1L, nullProduct))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("상품은 필수");
     }
 
     @Test
@@ -163,6 +175,22 @@ class OrderTest {
         assertThatThrownBy(() -> Order.create(1L, List.of(new OrderLine(product, 1), new OrderLine(product, 2))))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("두 번");
+    }
+
+    @Test
+    @DisplayName("id가 같은(7) 상품을 서로 다른 Product 인스턴스로 두 번 담아도 같은 상품으로 보고 \"두 번\" 메시지의 IllegalArgumentException으로 거절한다")
+    void createFailsWithDuplicateProductIdOfDifferentInstances() {
+        // given
+        Product first = product(7L, 10_000, 10);
+        Product second = product(7L, 10_000, 10);
+        List<OrderLine> lines = List.of(new OrderLine(first, 1), new OrderLine(second, 2));
+
+        // when // then
+        assertThat(first).isNotSameAs(second);
+        assertThatThrownBy(() -> Order.create(1L, lines))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("두 번")
+                .hasMessageContaining("7");
     }
 
     @Test
@@ -588,6 +616,27 @@ class OrderTest {
             assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
                     .containsOnly(OrderItemCancelStatus.NOT_CANCELED);
         }
+    }
+
+    @Test
+    @DisplayName("상품 2개 주문이 CANCELING → CANCEL_UNKNOWN → CANCEL_REVIEW(조회 NOT_FOUND_PAYMENT) → 사람이 되돌려 CANCEL_UNKNOWN이 되는 동안 두 항목 모두 NOT_CANCELED 그대로다")
+    void itemsStayNotCanceledThroughCancelReviewFromCancelUnknown() {
+        // given
+        Order order = paidOrderWithTwoItems();
+        order.startCanceling();
+        order.markCancelUnknown();
+        order.markCancelReviewByReconciliation();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCEL_REVIEW);
+        assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
+                .containsExactly(OrderItemCancelStatus.NOT_CANCELED, OrderItemCancelStatus.NOT_CANCELED);
+
+        // when
+        order.reopenCancelReview();
+
+        // then
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCEL_UNKNOWN);
+        assertThat(order.getItems()).extracting(OrderItem::getCancelStatus)
+                .containsExactly(OrderItemCancelStatus.NOT_CANCELED, OrderItemCancelStatus.NOT_CANCELED);
     }
 
     @Test

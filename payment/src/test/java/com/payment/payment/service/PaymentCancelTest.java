@@ -206,6 +206,11 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.APPROVED);
         assertFailedAttempt(order, ErrorCode.PAYMENT_CANCEL_DECLINED);
         assertThat(stock(product)).isEqualTo(3);
+        // A7: 취소 시도는 토스 호출 전에 멱등키·사유와 함께 기록된다 (intent.md 4절 PaymentCancel)
+        PaymentCancel attempt = attempts(order).getFirst();
+        assertThat(attempt.getIdempotencyKey()).isEqualTo("k1");
+        assertThat(attempt.getReason()).isEqualTo(REASON);
+        assertThat(attempt.getOrderId()).isEqualTo(order.getId());
 
         // when: 같은 키 재전송
         Throwable resent = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
@@ -530,6 +535,12 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(stock(product)).isEqualTo(5);
         assertThat(paidOrders).allSatisfy(o -> assertThat(orderStatus(o)).isEqualTo(OrderStatus.CANCELED));
         assertThat(pendingOrders).allSatisfy(o -> assertThat(orderStatus(o)).isEqualTo(OrderStatus.PAID));
+        // A6: 토스 취소는 취소 5건만, 토스 승인은 준비 5 + 동시 5 = 10번. 주문마다 취소 시도 1건
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(5);
+        assertThat(fakePaymentClient.approveCallCount()).isEqualTo(10);
+        assertThat(paidOrders).allSatisfy(o -> assertThat(attempts(o)).extracting(PaymentCancel::getStatus)
+                .containsExactly(PaymentCancelStatus.COMPLETED));
+        assertThat(pendingOrders).allSatisfy(o -> assertThat(attempts(o)).isEmpty());
     }
 
     @Test
@@ -652,6 +663,59 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
         assertFailedAttempt(order, ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
         assertThat(stock(product)).isEqualTo(3);
+        assertThat(fakePaymentClient.cancelCallCount()).as("연결 실패는 결과가 확정된 것이라 다시 묻지 않는다").isEqualTo(1);
+
+        // when: 같은 키 재전송 (A27)
+        Throwable resent = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k1", REASON));
+
+        // then: 저장된 실패를 돌려주고 토스를 다시 부르지 않는다
+        assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_CANCEL_GATEWAY_ERROR);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        assertThat(attempts(order)).hasSize(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소에 토스가 '이미 취소된 결제'라고 답해도 취소 성공으로 본다: 우리 주문 CANCELED, 우리 Payment WAITING_FOR_DEPOSIT → CANCELED, 취소 시도 COMPLETED, 재고 5로 복구, 토스 취소 1번")
+    void cancelBeforeDepositAlreadyCanceledByPgIsSuccess() {
+        // given: 상품 1 × 재고 5, 수량 2, 가상계좌 발급 후 재고 3
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        fakePaymentClient.willAlreadyCanceled();
+
+        // when
+        PaymentResponse canceled = cancelFacade.cancel(order.getId(), "k1", REASON);
+
+        // then: intent.md 5절 취소 요청 "ALREADY_CANCELED_PAYMENT·ALREADY_REFUND_PAYMENT이면 성공"
+        assertThat(canceled.orderStatus()).isEqualTo(OrderStatus.CANCELED);
+        assertThat(canceled.paymentStatus()).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.COMPLETED);
+        assertThat(stock(product)).isEqualTo(5);
+        assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("입금 전 취소가 끝난(우리 주문 CANCELED) 주문에 새 키로 취소하면 ORDER_ALREADY_CANCELED이고, 토스 취소는 다시 부르지 않으며 시도 기록 1건·재고 5 그대로다")
+    void newKeyAfterCancelBeforeDepositIsAlreadyCanceled() {
+        // given: 상품 1 × 재고 5, 수량 2. 가상계좌 발급 후 입금 전 취소 완료
+        Product product = saveProduct(5);
+        Order order = saveOrder(product, 2);
+        issueVirtualAccount(order);
+        cancelFacade.cancel(order.getId(), "k1", REASON);
+
+        // when
+        Throwable thrown = catchThrowable(() -> cancelFacade.cancel(order.getId(), "k2", REASON));
+
+        // then
+        assertThat(errorCode(thrown)).isEqualTo(ErrorCode.ORDER_ALREADY_CANCELED);
+        assertThat(fakePaymentClient.cancelCallCount()).as("첫 취소 1번뿐").isEqualTo(1);
+        assertThat(attempts(order)).as("상태가 바뀌지 않는 거절은 시도로 기록하지 않는다").hasSize(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(paymentStatus(order)).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(stock(product)).as("재고는 첫 취소에서 1번만 복구된다").isEqualTo(5);
     }
 
     @Test
@@ -692,6 +756,7 @@ class PaymentCancelTest extends IntegrationTestSupport {
 
         // when
         Throwable thrown = catchThrowable(() -> facade.cancel(order.getId(), "k1", REASON));
+        Throwable resent = catchThrowable(() -> facade.cancel(order.getId(), "k1", REASON));
 
         // then
         assertThat(thrown).isInstanceOf(IllegalStateException.class);
@@ -700,6 +765,9 @@ class PaymentCancelTest extends IntegrationTestSupport {
         assertThat(attempts(order)).extracting(PaymentCancel::getStatus).containsExactly(PaymentCancelStatus.REQUESTED);
         assertThat(stock(product)).isEqualTo(3);
         assertThat(fakePaymentClient.cancelCallCount()).isEqualTo(1);
+        // A28: 같은 키 재전송은 취소 시도 REQUESTED라 '처리 중'이고 토스를 다시 부르지 않는다
+        assertThat(errorCode(resent)).isEqualTo(ErrorCode.PAYMENT_IN_PROGRESS);
+        assertThat(fakePaymentClient.cancelCallCount()).as("재전송은 토스를 부르지 않는다").isEqualTo(1);
     }
 
     @ParameterizedTest(name = "[{index}] {0} 있음")

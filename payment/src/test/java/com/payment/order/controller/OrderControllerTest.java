@@ -1,5 +1,7 @@
 package com.payment.order.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
@@ -75,6 +78,53 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.items[0].productId").value(1))
                 .andExpect(jsonPath("$.items[0].unitPrice").value(10000))
                 .andExpect(jsonPath("$.items[0].cancelStatus").value("NOT_CANCELED"));
+    }
+
+    @Test
+    @DisplayName("요청 JSON(회원 100, [상품 2 × 3개, 상품 1 × 1개])이 CreateOrderRequest로 그대로 바인딩돼 서비스에 한 번 넘어간다 (항목 순서 유지)")
+    void createBindsRequest() throws Exception {
+        // given
+        given(orderService.create(any(CreateOrderRequest.class)))
+                .willReturn(new OrderResponse(1L, "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001", 100L,
+                        List.of(new OrderResponse.ItemResponse(2L, 3, 3_000L, OrderItemCancelStatus.NOT_CANCELED),
+                                new OrderResponse.ItemResponse(1L, 1, 10_000L, OrderItemCancelStatus.NOT_CANCELED)),
+                        19_000L, OrderStatus.PENDING, LocalDateTime.now()));
+        ArgumentCaptor<CreateOrderRequest> captor = ArgumentCaptor.forClass(CreateOrderRequest.class);
+
+        // when
+        mockMvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"memberId": 100, "items": [{"productId": 2, "quantity": 3}, {"productId": 1, "quantity": 1}]}
+                                """))
+                .andExpect(status().isCreated());
+
+        // then
+        verify(orderService).create(captor.capture());
+        CreateOrderRequest bound = captor.getValue();
+        assertThat(bound.memberId()).isEqualTo(100L);
+        assertThat(bound.items())
+                .extracting(CreateOrderRequest.Item::productId, CreateOrderRequest.Item::quantity)
+                .containsExactly(tuple(2L, 3), tuple(1L, 1));
+    }
+
+    @Test
+    @DisplayName("같은 상품을 두 번 담아 도메인이 IllegalArgumentException을 던지면 400 INVALID_INPUT이고 메시지에 도메인 사유가 담기며 stockShortages는 없다")
+    void createDuplicateProduct() throws Exception {
+        // given
+        given(orderService.create(any(CreateOrderRequest.class)))
+                .willThrow(new IllegalArgumentException("같은 상품을 한 주문에 두 번 담을 수 없습니다. 상품 ID: 1"));
+
+        // when // then
+        mockMvc.perform(post("/api/orders")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"memberId": 100, "items": [{"productId": 1, "quantity": 1}, {"productId": 1, "quantity": 2}]}
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(ErrorCode.INVALID_INPUT.getCode()))
+                .andExpect(jsonPath("$.message").value("같은 상품을 한 주문에 두 번 담을 수 없습니다. 상품 ID: 1"))
+                .andExpect(jsonPath("$.stockShortages").doesNotExist());
     }
 
     @ParameterizedTest(name = "{0}")

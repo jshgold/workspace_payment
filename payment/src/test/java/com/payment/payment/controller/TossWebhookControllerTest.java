@@ -31,6 +31,9 @@ import com.payment.support.IntegrationTestSupport;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
@@ -109,7 +112,7 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
     }
 
     @Test
-    @DisplayName("secret이 다르거나 없으면 200이지만 check_requested_at을 찍지 않는다")
+    @DisplayName("secret이 다르거나 빈 문자열(\"\")이거나 없으면 200이지만 check_requested_at을 찍지 않는다")
     void mismatchedSecretIsIgnored() throws Exception {
         // given
         Fixture fixture = saveVirtualAccountOrder(SECRET);
@@ -117,6 +120,7 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
         // when
         callback(fixture.orderNo(), "forged", "DONE").andExpect(status().isOk());
         callback(fixture.orderNo(), null, "DONE").andExpect(status().isOk());
+        callback(fixture.orderNo(), "", "DONE").andExpect(status().isOk());
 
         // then
         assertThat(account(fixture).getCheckRequestedAt()).isNull();
@@ -137,20 +141,28 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
     }
 
     @Test
-    @DisplayName("없는 주문번호와 카드 결제 주문(계좌 행 없음)은 200이고 아무 계좌 행도 바뀌지 않는다")
+    @DisplayName("없는 주문번호, 카드 결제 주문(계좌 행 없음), 계좌 발급 전 가상계좌 주문(우리 Payment REQUESTED, 계좌 행 없음)은 200이고 아무 계좌 행도 생기거나 바뀌지 않는다")
     void unknownTargetIsIgnored() throws Exception {
         // given
         Fixture vaOrder = saveVirtualAccountOrder(SECRET);
         Order cardOrder = saveOrder();
         paymentRepository.save(Payment.request(cardOrder.getId(), "key-card", "pk-card", 20_000L, PaymentMethod.CARD));
+        Order beforeIssueOrder = saveOrder();
+        Payment beforeIssuePayment = paymentRepository.save(Payment.request(beforeIssueOrder.getId(), "key-va-before",
+                "pk-va-before", 20_000L, PaymentMethod.VIRTUAL_ACCOUNT));
 
         // when
         callback("00000000-0000-0000-0000-000000000000", SECRET, "DONE").andExpect(status().isOk());
         callback(cardOrder.getOrderNo(), SECRET, "DONE").andExpect(status().isOk());
+        callback(beforeIssueOrder.getOrderNo(), SECRET, "DONE").andExpect(status().isOk());
 
         // then
         assertThat(virtualAccountRepository.count()).isEqualTo(1);
         assertThat(account(vaOrder).getCheckRequestedAt()).isNull();
+        assertThat(virtualAccountRepository.findByPaymentId(beforeIssuePayment.getId()))
+                .as("계좌 발급 전 가상계좌 주문에 계좌 행을 만들지 않는다").isEmpty();
+        assertThat(paymentRepository.findById(beforeIssuePayment.getId()).orElseThrow().getStatus())
+                .as("웹훅은 우리 Payment 상태를 바꾸지 않는다").isEqualTo(PaymentStatus.REQUESTED);
     }
 
     @Test
@@ -180,6 +192,27 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
                 .andExpect(status().isBadRequest());
     }
 
+    @ParameterizedTest(name = "orderId={0}")
+    @NullSource
+    @ValueSource(strings = {"", "   "})
+    @DisplayName("orderId가 null·빈 문자열·공백이면 400이고 계좌 행의 check_requested_at을 찍지 않는다")
+    void blankOrderIdIsBadRequest(String invalidOrderId) throws Exception {
+        // given
+        Fixture fixture = saveVirtualAccountOrder(SECRET);
+        String orderIdJson = invalidOrderId == null ? "null" : "\"" + invalidOrderId + "\"";
+
+        // when
+        ResultActions result = mockMvc.perform(post(URL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""
+                        {"secret": "secret-1", "status": "DONE", "orderId": %s}
+                        """.formatted(orderIdJson)));
+
+        // then
+        result.andExpect(status().isBadRequest());
+        assertThat(account(fixture).getCheckRequestedAt()).isNull();
+    }
+
     /**
      * 웹훅이 계좌 행을 읽은 뒤, 찍기 전에 입금 대사가 deposit_seen_at을 커밋하는 순서다.
      * 더티 체킹(행 전체 UPDATE)이면 웹훅이 읽었던 NULL로 덮어써 확정 대기 5분이 다시 시작된다.
@@ -191,6 +224,7 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
         // given
         Fixture fixture = saveVirtualAccountOrder(SECRET);
         LocalDateTime depositSeenAt = LocalDateTime.of(2026, 12, 12, 14, 0, 30);
+        LocalDateTime before = LocalDateTime.now().minusSeconds(1);
 
         // when
         transactionTemplate.executeWithoutResult(tx -> {
@@ -206,6 +240,8 @@ class TossWebhookControllerTest extends IntegrationTestSupport {
         PaymentVirtualAccount account = account(fixture);
         assertThat(account.getCheckRequestedAt()).isNotNull();
         assertThat(account.getDepositSeenAt()).isEqualTo(depositSeenAt);
+        assertThat(account.getCheckRequestedAt()).as("웹훅 처리 시각으로 찍힌다").isAfter(before);
+        assertThat(account.getSecret()).as("한 컬럼 UPDATE는 secret을 건드리지 않는다").isEqualTo(SECRET);
     }
 
     private void commitDepositSeenAtOnAnotherConnection(Long accountId, LocalDateTime depositSeenAt) {

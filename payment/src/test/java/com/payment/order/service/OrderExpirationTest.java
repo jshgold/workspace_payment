@@ -77,7 +77,7 @@ class OrderExpirationTest extends IntegrationTestSupport {
     }
 
     @Test
-    @DisplayName("E1 — 상품 1 × 재고 5, PENDING 31분 경과 주문과 29분 경과 주문 → 31분 주문만 EXPIRED, 29분 주문은 PENDING 그대로, 재고 5 그대로")
+    @DisplayName("E1 — 상품 1 × 재고 5, PENDING 31분 경과 주문과 29분 경과 주문 → 31분 주문만 우리 주문 EXPIRED, 29분 주문은 PENDING 그대로, 재고 5 그대로, 두 주문 모두 Payment 없음, 만료된 주문의 항목은 NOT_CANCELED 그대로")
     void onlyOldPendingIsExpired() {
         // given
         Product product = productRepository.save(Product.create("키보드", PRICE, STOCK));
@@ -92,6 +92,12 @@ class OrderExpirationTest extends IntegrationTestSupport {
         assertThat(orderStatus(recent)).isEqualTo(OrderStatus.PENDING);
         assertThat(productRepository.findById(product.getId()).orElseThrow().getStock())
                 .as("PENDING은 재고를 쥐지 않으므로 만료에서 재고를 건드리지 않는다").isEqualTo(STOCK);
+        assertThat(paymentRepository.findByOrderId(old.getId()))
+                .as("만료는 결제를 시작하지 않은 주문이므로 결제 시도 기록이 없다").isEmpty();
+        assertThat(paymentRepository.findByOrderId(recent.getId())).isEmpty();
+        assertThat(itemCancelStatuses(old))
+                .as("만료는 취소가 아니므로 항목은 NOT_CANCELED 그대로다 (state-transitions 4절)")
+                .containsExactly("NOT_CANCELED");
     }
 
     @Test
@@ -121,6 +127,11 @@ class OrderExpirationTest extends IntegrationTestSupport {
         LocalDateTime at = LocalDateTime.now().minusMinutes(minutesAgo);
         jdbcTemplate.update("UPDATE orders SET created_at = ?, updated_at = ? WHERE id = ?", at, at, order.getId());
         return order;
+    }
+
+    private List<String> itemCancelStatuses(Order order) {
+        return jdbcTemplate.queryForList(
+                "SELECT cancel_status FROM order_item WHERE order_id = ? ORDER BY id", String.class, order.getId());
     }
 
     private OrderStatus orderStatus(Order order) {

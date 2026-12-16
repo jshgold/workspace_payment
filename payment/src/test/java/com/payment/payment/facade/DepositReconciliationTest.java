@@ -131,6 +131,11 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
             assertThat(result.applied()).isZero();
             assertThat(result.skipped()).isEqualTo(1);
+            assertThat(payment(order).getApprovedAmount()).as("승인 금액은 입금 확정 때 채운다").isNull();
+            assertThat(payment(order).getFailureCode()).isNull();
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
+            assertThat(result.pgFailures()).isZero();
         }
 
         @Test
@@ -183,7 +188,7 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             fakePaymentClient.willLookup(lookup(PgPaymentStatus.DONE));
 
             // when
-            reconciliationFacade.reconcileDeposits();
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
 
             // then
             PaymentVirtualAccount account = account(order);
@@ -191,6 +196,13 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(account.getDepositSeenAt()).as("확정 대기는 처음 본 시각부터 센다").isEqualTo(firstSeen);
             assertThat(account.getCheckRequestedAt()).isNull();
             assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment.getApprovedAmount()).isNull();
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
 
         @Test
@@ -204,7 +216,7 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             fakePaymentClient.willLookup(lookup(PgPaymentStatus.WAITING_FOR_DEPOSIT));
 
             // when
-            reconciliationFacade.reconcileDeposits();
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
 
             // then
             PaymentVirtualAccount account = account(order);
@@ -212,6 +224,14 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(account.getCheckRequestedAt()).isNull();
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
             assertThat(stock(product)).isEqualTo(3);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment.getApprovedAmount()).isNull();
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
 
         @Test
@@ -220,7 +240,8 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             // given
             Product product = saveProduct();
             Order order = waitingOrder(product);
-            seeDeposit(order, minutesAgo(6));
+            LocalDateTime seenAt = minutesAgo(6);
+            seeDeposit(order, seenAt);
             fakePaymentClient.willLookup(new PgPaymentLookup(PgPaymentStatus.DONE, 15_000L, PaymentMethod.VIRTUAL_ACCOUNT, null));
 
             // when
@@ -231,6 +252,41 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
             assertThat(stock(product)).isEqualTo(3);
             assertThat(result.applied()).isZero();
+            assertThat(payment(order).getApprovedAmount()).as("금액이 다르면 승인 금액을 채우지 않는다").isNull();
+            assertThat(account(order).getDepositSeenAt()).as("바꾸지 않는다").isEqualTo(seenAt);
+            assertThat(fakePaymentClient.lookupCallCount()).as("대상에서 빠진 것이 아니라 조회한 뒤 바꾸지 않았다").isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
+        }
+
+        @Test
+        @DisplayName("D7 — 입금 대기 주문(기한 23시간 남음) + 웹훅 확인 요청, 토스 조회 NOT_FOUND_PAYMENT → 바꾸지 않음(우리 주문·우리 Payment WAITING_FOR_DEPOSIT, 재고 3, deposit_seen_at 없음), 조회 응답을 받았으니 확인 요청 지워짐, 확정 0건·건너뜀 1건, 토스 조회 1번")
+        void notFoundPaymentChangesNothing() {
+            // given
+            Product product = saveProduct();
+            Order order = waitingOrder(product);
+            requestCheck(order, minutesAgo(1));
+            fakePaymentClient.willLookupNotFound();
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment.getFailureCode()).isNull();
+            assertThat(stock(product)).isEqualTo(3);
+            PaymentVirtualAccount account = account(order);
+            assertThat(account.getDepositSeenAt()).isNull();
+            assertThat(account.getCheckRequestedAt()).as("조회 응답(NOT_FOUND_PAYMENT)을 받았으면 지운다").isNull();
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.pgFailures()).isZero();
+            assertThat(result.errors()).isZero();
         }
     }
 
@@ -269,12 +325,19 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             fakePaymentClient.willLookup(lookup(PgPaymentStatus.CANCELED));
 
             // when
-            reconciliationFacade.reconcileDeposits();
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
 
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
             assertThat(payment(order).getFailureCode()).isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
             assertThat(stock(product)).isEqualTo(5);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment.getApprovedAmount()).isNull();
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
 
         @Test
@@ -287,12 +350,20 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             fakePaymentClient.willLookup(lookup(PgPaymentStatus.DONE));
 
             // when
-            reconciliationFacade.reconcileDeposits();
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
 
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
             assertThat(account(order).getDepositSeenAt()).isNotNull();
             assertThat(stock(product)).isEqualTo(3);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment.getApprovedAmount()).isNull();
+            assertThat(payment.getFailureCode()).as("만료로 닫지 않았다").isNull();
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
 
         @Test
@@ -328,6 +399,70 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
             assertThat(stock(product)).isEqualTo(3);
             assertThat(account(order).getCheckRequestedAt()).isNull();
+        }
+
+        /**
+         * 기한 전에 입금을 봤다가(deposit_seen_at) 은행이 입금을 취소했고, 그 사이 기한 + 여유가 지났다.
+         * 만료로 닫을 때는 deposit_seen_at을 지우지 않는다(decisions.md "입금 기한 만료 때 deposit_seen_at", 2026-12-16).
+         * 읽는 곳이 모두 우리 주문 WAITING_FOR_DEPOSIT만 봐서 FAILED에 남아도 동작이 같고, 입금이 보였다가 사라진 흔적으로 남는다.
+         */
+        @Test
+        @DisplayName("E6 — 입금 기한 11분 전(여유 10분 지남) + 이전 deposit_seen_at 2분 전 + 웹훅 확인 요청(1분 전), 토스 조회 WAITING_FOR_DEPOSIT(은행 입금 취소) → 우리 주문 FAILED, 우리 Payment FAILED + VIRTUAL_ACCOUNT_EXPIRED, 재고 5로 복구, 확인 요청 지워짐, deposit_seen_at은 남음(만료 때는 지우지 않음), 확정 1건")
+        void expiredWithStaleDepositSeenBecomesFailed() {
+            // given
+            Product product = saveProduct();
+            Order order = waitingOrder(product);
+            setDueDate(order, minutesAgo(11));
+            LocalDateTime firstSeen = minutesAgo(2);
+            seeDeposit(order, firstSeen);
+            requestCheck(order, minutesAgo(1));
+            fakePaymentClient.willLookup(lookup(PgPaymentStatus.WAITING_FOR_DEPOSIT));
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
+            assertThat(stock(product)).isEqualTo(5);
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
+            PaymentVirtualAccount account = account(order);
+            assertThat(account.getCheckRequestedAt()).isNull();
+            assertThat(account.getDepositSeenAt())
+                    .as("decisions.md: 입금 기한 만료 때 deposit_seen_at은 지우지 않는다").isEqualTo(firstSeen);
+        }
+
+        @Test
+        @DisplayName("E7 — 상품 2개 주문(상품 A 재고 5 × 수량 2, 상품 B 재고 5 × 수량 1, 발급 후 재고 A 3·B 4), 입금 기한 11분 전, 토스 조회 WAITING_FOR_DEPOSIT → 우리 주문 FAILED, 우리 Payment FAILED + VIRTUAL_ACCOUNT_EXPIRED, 재고 A 5·B 5로 상품마다 복구, 확정 1건")
+        void expiredMultiItemOrderRestoresEveryProduct() {
+            // given
+            Product productA = saveProduct();
+            Product productB = productRepository.save(Product.create("마우스", 5_000L, STOCK));
+            Order order = twoProductWaitingOrder(productA, productB);
+            assertThat(stock(productA)).as("준비 확인").isEqualTo(3);
+            assertThat(stock(productB)).as("준비 확인").isEqualTo(4);
+            setDueDate(order, minutesAgo(11));
+            fakePaymentClient.willLookup(new PgPaymentLookup(PgPaymentStatus.WAITING_FOR_DEPOSIT, order.getTotalPrice(),
+                    PaymentMethod.VIRTUAL_ACCOUNT, null));
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+            Payment payment = payment(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
+            assertThat(stock(productA)).isEqualTo(5);
+            assertThat(stock(productB)).isEqualTo(5);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
     }
 
@@ -366,7 +501,7 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             fakePaymentClient.willLookup(lookup(PgPaymentStatus.DONE));
 
             // when
-            reconciliationFacade.reconcileDeposits();
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
 
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
@@ -374,6 +509,13 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(stock(product)).isEqualTo(5);
             assertThat(account(order).getCheckRequestedAt()).isNull();
             assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            Payment payment = payment(order);
+            assertThat(payment.getFailureCode()).as("만료 사유가 그대로다").isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
+            assertThat(payment.getApprovedAmount()).as("뒤늦은 입금으로 승인 금액을 채우지 않는다").isNull();
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.errors()).isZero();
         }
 
         @Test
@@ -406,6 +548,26 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             // then
             assertThat(fakePaymentClient.lookupCallCount()).isZero();
             assertThat(account(order).getCheckRequestedAt()).isNotNull();
+        }
+
+        @Test
+        @DisplayName("S5 — 우리 주문 CANCELED(계좌 행 있음) + 웹훅 확인 요청(우리 취소에 따라온 웹훅) → 대상 상태가 아니라 대상 0건, 토스 조회 0번, 확인 요청 남음(지우지 않음), 우리 주문 CANCELED 그대로")
+        void canceledOrderIsNotTarget() {
+            // given
+            Product product = saveProduct();
+            Order order = waitingOrder(product);
+            LocalDateTime requestedAt = minutesAgo(1);
+            requestCheck(order, requestedAt);
+            jdbcTemplate.update("UPDATE orders SET status = 'CANCELED' WHERE id = ?", order.getId());
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
+
+            // then
+            assertThat(result.targets()).isZero();
+            assertThat(fakePaymentClient.lookupCallCount()).isZero();
+            assertThat(account(order).getCheckRequestedAt()).as("취소된 주문의 표시는 남는다").isEqualTo(requestedAt);
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
         }
     }
 
@@ -454,6 +616,34 @@ class DepositReconciliationTest extends IntegrationTestSupport {
             assertThat(account.getDepositSeenAt()).isNotNull();
             assertThat(account.getCheckRequestedAt()).as("새 웹훅 요청을 잃지 않는다").isEqualTo(newRequest);
         }
+
+        @Test
+        @DisplayName("F3 — 입금 대기 주문 + 웹훅 확인 요청, 토스 조회 거절(4xx) → 아무것도 바꾸지 않음(우리 주문·우리 Payment WAITING_FOR_DEPOSIT, 재고 3), 확인 요청 남음(다음 회차에 다시 봄), PG 실패로 세지 않음(pgFailures 0, 건너뜀 1건), 토스 조회 1번")
+        void lookupRejectKeepsCheckRequest() {
+            // given
+            Product product = saveProduct();
+            Order order = waitingOrder(product);
+            LocalDateTime requestedAt = minutesAgo(1);
+            requestCheck(order, requestedAt);
+            fakePaymentClient.willRejectLookup();
+
+            // when
+            ReconciliationRoundResult result = reconciliationFacade.reconcileDeposits();
+
+            // then
+            PaymentVirtualAccount account = account(order);
+            assertThat(account.getCheckRequestedAt()).as("조회 거절이면 남긴다").isEqualTo(requestedAt);
+            assertThat(account.getDepositSeenAt()).isNull();
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+            assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+            assertThat(stock(product)).isEqualTo(3);
+            assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
+            assertThat(result.targets()).isEqualTo(1);
+            assertThat(result.pgFailures()).as("거절은 다시 보내도 같아 일시 실패로 세지 않는다").isZero();
+            assertThat(result.skipped()).isEqualTo(1);
+            assertThat(result.applied()).isZero();
+            assertThat(result.errors()).isZero();
+        }
     }
 
     // ---- 대상 상태 만들기 ----
@@ -465,6 +655,19 @@ class DepositReconciliationTest extends IntegrationTestSupport {
                 LocalDateTime.now().plusHours(23).withNano(0), "secret-" + order.getId()));
         approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId(), PaymentMethod.VIRTUAL_ACCOUNT);
+        fakePaymentClient.reset();
+        return order;
+    }
+
+    /** 상품 2개 주문(A × 2, B × 1)을 가상계좌로 승인 → 주문·결제 WAITING_FOR_DEPOSIT, 계좌 행(기한 지금 + 23시간), 재고 A 3·B 4 */
+    private Order twoProductWaitingOrder(Product productA, Product productB) {
+        Order order = orderRepository.save(Order.create(100L,
+                List.of(new OrderLine(productA, QUANTITY), new OrderLine(productB, 1))));
+        fakePaymentClient.willIssueVirtualAccount(new PgVirtualAccount("20", "X6000000000001",
+                LocalDateTime.now().plusHours(23).withNano(0), "secret-" + order.getId()));
+        approveFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
+                "payment-key-" + order.getId(), PaymentMethod.VIRTUAL_ACCOUNT);
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
         fakePaymentClient.reset();
         return order;
     }

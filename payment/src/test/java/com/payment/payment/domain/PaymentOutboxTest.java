@@ -87,9 +87,20 @@ class PaymentOutboxTest {
     }
 
     @Test
-    @DisplayName("주문 id 없음, 빈 payload, 2000자 넘는 payload는 만들지 않는다")
+    @DisplayName("주문 id 없음, null·빈 문자열·공백 payload, 2000자 넘는 payload는 만들지 않고, 정확히 2000자 payload는 만든다")
     void guards() {
+        // given
+        String maxPayload = "x".repeat(PaymentOutbox.PAYLOAD_MAX_LENGTH);
+
+        // when
+        PaymentOutbox atLimit = PaymentOutbox.paymentCompleted(1L, maxPayload, NOW);
+
+        // then
+        assertThat(PaymentOutbox.PAYLOAD_MAX_LENGTH).isEqualTo(2000);
+        assertThat(atLimit.getPayload()).hasSize(2000);
         assertThatThrownBy(() -> PaymentOutbox.paymentCompleted(null, "{}", NOW)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PaymentOutbox.paymentCompleted(1L, null, NOW)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> PaymentOutbox.paymentCompleted(1L, "", NOW)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PaymentOutbox.paymentCompleted(1L, " ", NOW)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> PaymentOutbox.paymentCompleted(1L, "x".repeat(2001), NOW)).isInstanceOf(IllegalArgumentException.class);
     }

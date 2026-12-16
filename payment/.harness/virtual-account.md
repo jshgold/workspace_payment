@@ -27,6 +27,7 @@ paths:
   - `WAITING_FOR_DEPOSIT` 주문:
     - 조회 `DONE`: `deposit_seen_at`이 없으면 찍는다. 찍은 지 확정 대기 시간이 지났으면 `PAID`(Payment `APPROVED`).
     - 조회 `WAITING_FOR_DEPOSIT`: `deposit_seen_at`을 지운다. 만료 판정 대상이면 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
+      - (2026-12-16 변경) 만료로 닫을 때는 `deposit_seen_at`을 지우지 않는다. 읽는 곳이 모두 우리 주문 `WAITING_FOR_DEPOSIT`만 봐서 남아도 동작이 같다. 지우는 것은 기한 전(확정 대기 재시작)뿐이다. (decisions.md "입금 기한 만료 때 `deposit_seen_at`")
     - 조회 `CANCELED`(만료 판정 대상): `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED` + 재고 복구.
     - 그 밖의 조회 결과(만료 판정 대상이 아닌데 `CANCELED`, `NOT_FOUND_PAYMENT`, 금액 불일치 등): 바꾸지 않고 `log.error`.
   - `PAID`·`FAILED` 주문: 상태를 바꾸지 않는다. 조회가 어긋나면(`PAID`인데 `DONE` 아님, `FAILED`인데 `DONE`) `log.error`만 남긴다.
