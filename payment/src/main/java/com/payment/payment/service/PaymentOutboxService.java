@@ -19,7 +19,7 @@ import tools.jackson.databind.json.JsonMapper;
  * 결제 완료 Outbox의 DB 쪽. (phase-06 6-1)
  * <ul>
  *   <li>{@link #recordPaymentCompleted}: 우리 주문을 PAID로 바꾸는 트랜잭션에 참여해 행을 남긴다. 결제 완료와 함께 커밋·롤백된다.</li>
- *   <li>나머지는 워커({@code PaymentOutboxRelay})가 슬랙 호출 앞뒤로 부르는 짧은 트랜잭션이다. 슬랙 호출 중에는 트랜잭션을 쥐지 않는다.</li>
+ *   <li>나머지는 워커({@code PaymentOutboxRelay})가 Kafka 발행 앞뒤로 부르는 짧은 트랜잭션이다. Kafka 발행 중에는 트랜잭션을 쥐지 않는다. (6-2에서 슬랙 → Kafka)</li>
  * </ul>
  */
 @Slf4j

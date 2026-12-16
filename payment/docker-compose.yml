@@ -32,5 +32,17 @@ services:
       timeout: 3s
       retries: 20
 
+  # phase-06 6-2: 결제 완료 사건을 슬랙·배송 소비자 그룹에 나눠 준다. 브로커 하나(KRaft, 기본 설정이 단일 노드)
+  kafka:
+    image: apache/kafka:3.9.1
+    container_name: payment-kafka
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
 volumes:
   payment-mysql-data:

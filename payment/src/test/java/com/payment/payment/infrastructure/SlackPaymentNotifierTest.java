@@ -14,6 +14,7 @@ import java.net.ServerSocket;
 import java.time.Duration;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
+import com.payment.common.kafka.UnprocessableMessageException;
 import com.payment.payment.domain.PaymentCompletedEvent;
 
 import org.junit.jupiter.api.AfterEach;
@@ -24,8 +25,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * 슬랙 웹훅 호출(phase-06 6-1)을 WireMock으로 검증한다. 워커는 실패 종류를 나누지 않으므로,
- * 성공이면 예외가 없고 그 밖(4xx, 5xx·429, 읽기 타임아웃, 연결 실패)은 모두 예외를 던지는지만 본다.
+ * 슬랙 웹훅 호출(phase-06 6-1)을 WireMock으로 검증한다.
+ * 6-2부터 실패를 두 가지로 나눈다(decisions.md "슬랙 소비자 실패 처리"): 4xx(429 제외)는 다시 해도 같아 UnprocessableMessageException(→ DLT),
+ * 그 밖(5xx·429·읽기 타임아웃·연결 실패)은 다른 예외(→ 소비자가 그 메시지에서 멈춰 다시 시도).
  */
 class SlackPaymentNotifierTest {
 
@@ -59,30 +61,47 @@ class SlackPaymentNotifierTest {
     }
 
     @ParameterizedTest(name = "HTTP {0}")
-    @ValueSource(ints = {400, 403, 404, 429, 500, 503})
-    @DisplayName("슬랙이 2xx가 아닌 응답(거절·한도 초과·장애)을 주면 예외를 던진다(요청은 실제로 1번 나감). 워커가 실패로 세어 다시 보낸다")
-    void nonSuccessThrows(int status) {
+    @ValueSource(ints = {400, 403, 404, 410})
+    @DisplayName("슬랙이 4xx(429 제외)로 거절하면 UnprocessableMessageException을 던진다(요청은 실제로 1번 나감). 다시 보내도 같으므로 소비자가 바로 DLT로 옮긴다")
+    void clientErrorIsUnprocessable(int status) {
+        // given
+        wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(status).withBody("invalid_payload")));
+
+        // when // then
+        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT))
+                .isInstanceOf(UnprocessableMessageException.class);
+        wireMock.verify(1, postRequestedFor(urlEqualTo(PATH)));
+    }
+
+    @ParameterizedTest(name = "HTTP {0}")
+    @ValueSource(ints = {429, 500, 503})
+    @DisplayName("슬랙이 한도 초과(429)·장애(5xx)로 응답하면 UnprocessableMessageException이 아닌 예외를 던진다(요청은 실제로 1번 나감). 소비자가 그 메시지에서 멈춰 다시 보낸다")
+    void transientErrorIsRetryable(int status) {
         // given
         wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(status).withBody("error")));
 
         // when // then
-        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT))
+                .isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(UnprocessableMessageException.class);
         wireMock.verify(1, postRequestedFor(urlEqualTo(PATH)));
     }
 
     @Test
-    @DisplayName("슬랙이 읽기 타임아웃(300ms)보다 늦게 응답하면 기다리지 않고 예외를 던진다(요청은 실제로 1번 나감)")
+    @DisplayName("슬랙이 읽기 타임아웃(300ms)보다 늦게 응답하면 기다리지 않고 다시 시도할 예외를 던진다(요청은 실제로 1번 나감)")
     void readTimeoutThrows() {
         // given
         wireMock.stubFor(post(PATH).willReturn(aResponse().withStatus(200).withFixedDelay(1_000)));
 
         // when // then
-        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT)).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> notifier(wireMock.baseUrl() + PATH).notifyPaid(EVENT))
+                .isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(UnprocessableMessageException.class);
         wireMock.verify(1, postRequestedFor(urlEqualTo(PATH)));
     }
 
     @Test
-    @DisplayName("아무도 듣지 않는 포트(연결 실패)면 예외를 던진다")
+    @DisplayName("아무도 듣지 않는 포트(연결 실패)면 다시 시도할 예외를 던진다")
     void connectionRefusedThrows() throws IOException {
         // given
         int closedPort;
@@ -92,7 +111,8 @@ class SlackPaymentNotifierTest {
 
         // when // then
         assertThatThrownBy(() -> notifier("http://localhost:" + closedPort + PATH).notifyPaid(EVENT))
-                .isInstanceOf(RuntimeException.class);
+                .isInstanceOf(RuntimeException.class)
+                .isNotInstanceOf(UnprocessableMessageException.class);
     }
 
     private static SlackPaymentNotifier notifier(String webhookUrl) {

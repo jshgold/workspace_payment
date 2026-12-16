@@ -7,6 +7,7 @@ import java.sql.SQLException;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.test.context.ActiveProfiles;
+import org.testcontainers.kafka.KafkaContainer;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
@@ -16,7 +17,10 @@ import org.testcontainers.mysql.MySQLContainer;
  * {@link ServiceConnection}이 컨테이너의 접속 정보를 DataSource에 자동으로 연결하므로
  * application-local.yaml의 datasource 설정은 테스트에서 사용되지 않는다.
  */
-@SpringBootTest(properties = "app.scheduling.enabled=false") // 대사·만료가 백그라운드에서 테스트 데이터를 바꾸지 않게
+@SpringBootTest(properties = {
+        "app.scheduling.enabled=false",          // 대사·만료가 백그라운드에서 테스트 데이터를 바꾸지 않게
+        "spring.kafka.listener.auto-startup=false" // 캐시된 여러 컨텍스트의 소비자가 같은 그룹에 붙어 서로의 메시지를 가져가지 않게. Kafka 흐름 테스트만 켠다
+})
 @ActiveProfiles("local")
 public abstract class IntegrationTestSupport {
 
@@ -25,8 +29,13 @@ public abstract class IntegrationTestSupport {
             .withDatabaseName("payment_test")
             .withCommand("--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci");
 
+    /** phase-06 6-2. 리스너가 꺼져 있어도 producer·토픽 생성이 브로커에 붙으므로 모든 통합 테스트가 함께 띄운다. */
+    @ServiceConnection
+    protected static final KafkaContainer KAFKA = new KafkaContainer("apache/kafka:3.9.1");
+
     static {
         MYSQL.start();
+        KAFKA.start();
     }
 
     /**
