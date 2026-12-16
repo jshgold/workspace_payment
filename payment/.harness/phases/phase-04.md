@@ -50,6 +50,7 @@
     - **PG 호출 전 거절의 처리:** 재고 부족, 요청 금액 불일치는 `startPaying` 트랜잭션이 롤백되어 주문은 `PENDING`, 멱등키·Payment는 남지 않는다. 지금은 멱등키에 `FAILED`를 기록해 같은 키 재요청이 같은 실패를 받는다. 새 구조에서는 같은 키 재요청이 다시 판정된다. 이대로 둘지 정한다.
     - **보상 취소가 실패한 경우:** 지금은 `PAYING`에 재고를 쥔 채로 남는다. 승인은 됐지만 반영도 취소도 안 된 상태이므로 `PAYMENT_UNKNOWN`(대사 대상)으로 보낼지 정한다.
     - **`payment` 컬럼 추가 여부:** `updated_at`(대사의 "N분 경과" 판단), PG 승인 금액(`approved_amount`, 금액 불일치 사후 확인)
+      - **(이후 변경, 2026-12-16 phase-07 7-3 확인)** 4-4 대사·만료는 대상을 주문 상태로 고르므로 `orders.updated_at`으로 "N분 경과"를 판단한다(`OrderRepository.findIdsForBatch`, 인덱스 V11). `payment.updated_at`은 대사에 쓰지 않고, 결제 기록이 바뀐 시각을 남기는 용도로 둔다.
     - **`idempotency_key` 테이블 삭제:** V9의 `DROP TABLE`은 CLAUDE.md 금지 목록(SQL `DROP`)이므로 사용자 승인을 받는다.
   - **구현:**
     - **먼저 확인:** 현재 `pg_transaction_id`에 저장하는 값이 요청으로 받은 `paymentKey`인지 확인한다. `paymentKey`라면 컬럼을 새로 추가하지 않고 기존 컬럼을 쓰거나 `payment_key`로 이름만 바꾸며, `REQUESTED` 생성 시점에 항상 채울 수 있으므로 NOT NULL을 유지한다.
