@@ -144,7 +144,9 @@ class PaymentCancelControllerTest {
                                 {"reason": "단순 변심", "refundReceiveAccount": {"bankCode": "088", "accountNumber": "12345678901234", "holderName": "홍길동"}}
                                 """))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.orderStatus").value("CANCELED"));
+                .andExpect(jsonPath("$.orderStatus").value("CANCELED"))
+                .andExpect(jsonPath("$.paymentStatus").value("CANCELED"));
+        verify(paymentCancelFacade).cancel(1L, KEY, "단순 변심", account);
     }
 
     @ParameterizedTest(name = "[{index}] {0}")
@@ -162,5 +164,37 @@ class PaymentCancelControllerTest {
                         .content("{\"reason\": \"단순 변심\", \"refundReceiveAccount\": " + account + "}"))
                 .andExpect(status().isBadRequest());
         verify(paymentCancelFacade, never()).cancel(anyLong(), anyString(), anyString(), any());
+    }
+
+    @ParameterizedTest(name = "[{index}] accountNumber={0}")
+    @ValueSource(strings = {"1234abcd5678", "X6000000000000", ""})
+    @DisplayName("환불 계좌번호에 영문이 섞였거나 빈 문자열이면 400이고 Facade를 호출하지 않는다")
+    void refundAccountNumberMustBeDigits(String accountNumber) throws Exception {
+        // given
+        String body = "{\"reason\": \"단순 변심\", \"refundReceiveAccount\": {\"bankCode\": \"088\", \"accountNumber\": \""
+                + accountNumber + "\", \"holderName\": \"홍길동\"}}";
+
+        // when // then
+        mockMvc.perform(post(URL).header("Idempotency-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest());
+        verify(paymentCancelFacade, never()).cancel(anyLong(), anyString(), anyString(), any());
+    }
+
+    @Test
+    @DisplayName("환불 계좌번호가 숫자 정확히 20자면 허용하고 그 계좌를 그대로 Facade에 넘긴다")
+    void refundAccountNumberOfTwentyDigitsIsAccepted() throws Exception {
+        // given
+        String twentyDigits = "1".repeat(20);
+        RefundReceiveAccount account = new RefundReceiveAccount("088", twentyDigits, "홍길동");
+        given(paymentCancelFacade.cancel(1L, KEY, "단순 변심", account))
+                .willReturn(new PaymentResponse(1L, 10L, "payment-key-1", 20_000L, OrderStatus.CANCELED, PaymentStatus.CANCELED, null));
+        String body = "{\"reason\": \"단순 변심\", \"refundReceiveAccount\": {\"bankCode\": \"088\", \"accountNumber\": \""
+                + twentyDigits + "\", \"holderName\": \"홍길동\"}}";
+
+        // when // then
+        mockMvc.perform(post(URL).header("Idempotency-Key", KEY).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.orderStatus").value("CANCELED"));
+        verify(paymentCancelFacade).cancel(1L, KEY, "단순 변심", account);
     }
 }

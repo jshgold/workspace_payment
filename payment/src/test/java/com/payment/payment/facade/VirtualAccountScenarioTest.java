@@ -27,6 +27,7 @@ import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.payment.service.PessimisticLockPaymentStateService;
 import com.payment.product.domain.Product;
 import com.payment.product.domain.ProductRepository;
+import com.payment.product.domain.ProductStatus;
 import com.payment.support.IntegrationTestSupport;
 
 import org.junit.jupiter.api.AfterEach;
@@ -157,6 +158,9 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         // given: 발급
         Product product = saveProduct();
         Order order = issueVirtualAccount(product);
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(payment(order).getStatus()).as("준비 확인").isEqualTo(PaymentStatus.WAITING_FOR_DEPOSIT);
+        assertThat(stock(product)).as("선차감").isEqualTo(3);
 
         // when: 기한 전 회차
         ReconciliationRoundResult beforeDue = reconciliationFacade.reconcileDeposits();
@@ -171,6 +175,7 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         ReconciliationRoundResult afterDue = reconciliationFacade.reconcileDeposits();
 
         // then
+        assertThat(afterDue.targets()).isEqualTo(1);
         assertThat(afterDue.applied()).isEqualTo(1);
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
         Payment payment = payment(order);
@@ -185,6 +190,7 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         // then
         assertThat(afterFailed.targets()).as("우리 주문 FAILED는 웹훅 없이는 다시 대상이 되지 않는다").isZero();
         assertThat(stock(product)).as("재고를 두 번 복구하지 않는다").isEqualTo(5);
+        assertThat(fakePaymentClient.lookupCallCount()).as("만료 뒤 회차는 토스를 다시 조회하지 않는다").isEqualTo(1);
     }
 
     @Test
@@ -193,6 +199,8 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         // given: 발급
         Product product = saveProduct();
         Order order = issueVirtualAccount(product);
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(stock(product)).as("선차감").isEqualTo(3);
         String secret = secretOf(order);
 
         // when: 같은 웹훅 3번
@@ -219,6 +227,7 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         ReconciliationRoundResult afterPaid = reconciliationFacade.reconcileDeposits();
 
         // then: 다시 처리하지 않는다
+        assertThat(afterPaid.targets()).as("우리 주문 PAID도 웹훅이 오면 대상이다").isEqualTo(1);
         assertThat(afterPaid.applied()).isZero();
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
         Payment payment = payment(order);
@@ -235,6 +244,8 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         // given: 발급, 웹훅 없음
         Product product = saveProduct();
         Order order = issueVirtualAccount(product);
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(stock(product)).as("선차감").isEqualTo(3);
         fakePaymentClient.willLookup(lookup(PgPaymentStatus.DONE));
 
         // when: 기한 전 회차
@@ -249,6 +260,7 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         ReconciliationRoundResult expiryCheck = reconciliationFacade.reconcileDeposits();
 
         // then: 만료 판정 대상이어도 토스 결제 DONE이면 FAILED로 닫지 않고 확정 대기를 시작한다
+        assertThat(expiryCheck.targets()).as("만료 판정으로 처음 조회된다").isEqualTo(1);
         assertThat(expiryCheck.applied()).isZero();
         assertThat(orderStatus(order)).isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
         assertThat(account(order).getDepositSeenAt()).isNotNull();
@@ -266,6 +278,33 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
         assertThat(payment.getApprovedAmount()).isEqualTo(SERVER_AMOUNT);
         assertThat(stock(product)).isEqualTo(3);
         assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("V5 품절 상품의 입금 기한 만료: 상품 1 × 재고 2, 수량 2. 가상계좌 발급(우리 주문 WAITING_FOR_DEPOSIT, 재고 0, 상품 SOLD_OUT) → 웹훅 없음 → 기한 + 11분 경과 → 대사 토스 결제 WAITING_FOR_DEPOSIT → 우리 주문 FAILED, 우리 Payment FAILED + VIRTUAL_ACCOUNT_EXPIRED, 재고 2로 복구, 상품 ON_SALE로 복귀, 토스 조회 1번")
+    void soldOutOrderExpiredRestoresStockAndOnSale() {
+        // given: 재고 전부를 주문해 발급
+        Product product = productRepository.save(Product.create("키보드", PRICE, QUANTITY));
+        Order order = issueVirtualAccount(product);
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.WAITING_FOR_DEPOSIT);
+        assertThat(stock(product)).as("선차감으로 재고 0").isZero();
+        assertThat(productStatus(product)).as("재고 0이면 품절").isEqualTo(ProductStatus.SOLD_OUT);
+
+        // when: 기한 + 여유 10분 경과
+        moveDueDate(order, minutesAgo(11));
+        fakePaymentClient.willLookup(lookup(PgPaymentStatus.WAITING_FOR_DEPOSIT));
+        ReconciliationRoundResult afterDue = reconciliationFacade.reconcileDeposits();
+
+        // then
+        assertThat(afterDue.targets()).isEqualTo(1);
+        assertThat(afterDue.applied()).isEqualTo(1);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
+        Payment payment = payment(order);
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+        assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.VIRTUAL_ACCOUNT_EXPIRED.name());
+        assertThat(stock(product)).as("입금 기한 만료는 재고를 복구한다").isEqualTo(QUANTITY);
+        assertThat(productStatus(product)).as("품절이었던 상품은 재고가 돌아오면 판매중으로 돌아간다").isEqualTo(ProductStatus.ON_SALE);
+        assertThat(fakePaymentClient.lookupCallCount()).isEqualTo(1);
     }
 
     /** 가짜 PG가 가상계좌를 발급하는 실제 승인 흐름. 기한은 지금 + 23시간. */
@@ -320,6 +359,10 @@ class VirtualAccountScenarioTest extends IntegrationTestSupport {
 
     private int stock(Product product) {
         return productRepository.findById(product.getId()).orElseThrow().getStock();
+    }
+
+    private ProductStatus productStatus(Product product) {
+        return productRepository.findById(product.getId()).orElseThrow().getStatus();
     }
 
     private OrderStatus orderStatus(Order order) {

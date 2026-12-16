@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyIterable;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -15,6 +16,7 @@ import java.util.List;
 import com.payment.common.exception.BusinessException;
 import com.payment.common.exception.ErrorCode;
 import com.payment.order.domain.Order;
+import com.payment.order.domain.OrderItem;
 import com.payment.order.domain.OrderItemCancelStatus;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
@@ -31,6 +33,7 @@ import com.payment.product.domain.ProductStatus;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -108,6 +111,57 @@ class OrderServiceTest {
         assertThatThrownBy(() -> orderService.create(request(new Item(1L, 1), new Item(99L, 1))))
                 .isInstanceOfSatisfying(BusinessException.class,
                         e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PRODUCT_NOT_FOUND));
+        verify(orderRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("상품 2개(1만원×3, 3천원×2) 주문을 만들면 저장소에 넘긴 Order 자체가 회원 100, 우리 주문 PENDING, 금액 3만6천원, 항목 2개(단가·수량·NOT_CANCELED)를 갖고, 상품은 findAllById로만 읽고 findById는 부르지 않는다")
+    void createSavesOrderBuiltFromRequest() {
+        // given
+        given(productRepository.findAllById(List.of(1L, 2L)))
+                .willReturn(List.of(product(1L, 10_000, 5), product(2L, 3_000, 5)));
+        given(orderRepository.save(any(Order.class))).willAnswer(invocation -> invocation.getArgument(0));
+        ArgumentCaptor<Order> captor = ArgumentCaptor.forClass(Order.class);
+
+        // when
+        orderService.create(request(new Item(1L, 3), new Item(2L, 2)));
+
+        // then
+        verify(orderRepository, times(1)).save(captor.capture());
+        Order saved = captor.getValue();
+        assertThat(saved.getMemberId()).isEqualTo(100L);
+        assertThat(saved.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(saved.getTotalPrice()).isEqualTo(36_000L);
+        assertThat(saved.getItems())
+                .extracting(OrderItem::getProductId, OrderItem::getQuantity, OrderItem::getUnitPrice,
+                        OrderItem::getCancelStatus)
+                .containsExactly(
+                        tuple(1L, 3, 10_000L, OrderItemCancelStatus.NOT_CANCELED),
+                        tuple(2L, 2, 3_000L, OrderItemCancelStatus.NOT_CANCELED));
+        verify(productRepository, never()).findById(anyLong());
+    }
+
+    @Test
+    @DisplayName("요청 순서가 [상품 2, 상품 1]이고 DB가 [1, 2] 순서로 돌려줘도 저장된 항목과 응답 항목은 요청 순서 [2, 1]을 따른다")
+    void keepsRequestItemOrder() {
+        // given
+        given(productRepository.findAllById(List.of(2L, 1L)))
+                .willReturn(List.of(product(1L, 10_000, 5), product(2L, 3_000, 5)));
+        given(orderRepository.save(any(Order.class))).willAnswer(invocation -> invocation.getArgument(0));
+        ArgumentCaptor<Order> captor = ArgumentCaptor.forClass(Order.class);
+
+        // when
+        OrderResponse response = orderService.create(request(new Item(2L, 2), new Item(1L, 3)));
+
+        // then
+        verify(orderRepository).save(captor.capture());
+        assertThat(captor.getValue().getItems())
+                .extracting(OrderItem::getProductId, OrderItem::getQuantity, OrderItem::getUnitPrice)
+                .containsExactly(tuple(2L, 2, 3_000L), tuple(1L, 3, 10_000L));
+        assertThat(response.items())
+                .extracting(OrderResponse.ItemResponse::productId)
+                .containsExactly(2L, 1L);
+        assertThat(response.totalPrice()).isEqualTo(36_000L);
     }
 
     @Test

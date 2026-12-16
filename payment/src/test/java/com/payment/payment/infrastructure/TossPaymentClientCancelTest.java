@@ -81,12 +81,14 @@ class TossPaymentClientCancelTest {
     }
 
     @Test
-    @DisplayName("환불 계좌를 받으면 토스 필드 이름(refundReceiveAccount.bank, accountNumber, holderName)으로 본문에 담는다 (5-4 결정 10)")
+    @DisplayName("환불 계좌를 받으면 토스 필드 이름(refundReceiveAccount.bank, accountNumber, holderName)으로 본문에 담고, 이때도 PG 멱등키를 Idempotency-Key 헤더에 담으며 금액(cancelAmount)은 보내지 않는다 (5-4 결정 10)")
     void sendsRefundReceiveAccount() {
         // given
         server.expect(requestTo(CANCEL_URL))
                 .andExpect(method(HttpMethod.POST))
+                .andExpect(header("Idempotency-Key", "cancel-1"))
                 .andExpect(jsonPath("$.cancelReason").value("단순 변심"))
+                .andExpect(jsonPath("$.cancelAmount").doesNotExist())
                 .andExpect(jsonPath("$.refundReceiveAccount.bank").value("088"))
                 .andExpect(jsonPath("$.refundReceiveAccount.accountNumber").value("12345678901234"))
                 .andExpect(jsonPath("$.refundReceiveAccount.holderName").value("홍길동"))

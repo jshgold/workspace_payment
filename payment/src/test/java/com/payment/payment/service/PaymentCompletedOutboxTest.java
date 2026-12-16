@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -22,12 +23,14 @@ import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.OutboxEventType;
+import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentCompletedEvent;
 import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentNotifier;
 import com.payment.payment.domain.PaymentOutbox;
 import com.payment.payment.domain.PaymentOutboxRepository;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.domain.PgApproveResult;
 import com.payment.payment.domain.PgPaymentLookup;
 import com.payment.payment.domain.PgPaymentStatus;
@@ -46,13 +49,19 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.framework.ProxyFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.HttpServerErrorException;
+
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 결제 완료 Outbox(phase-06 6-1)를 실제 MySQL로 검증한다. 알림 출구(PaymentNotifier = 슬랙)만 목으로 바꾼다.
@@ -101,6 +110,12 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private JsonMapper jsonMapper;
+
+    @Autowired
+    private PlatformTransactionManager transactionManager;
 
     @BeforeEach
     void setUp() {
@@ -167,10 +182,13 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(outboxRepository.findAll()).isEmpty();
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAYING);
             assertThat(stock(product)).isEqualTo(2);
+            Payment payment = paymentOf(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.REQUESTED);
+            assertThat(payment.getApprovedAmount()).isNull();
         }
 
         @Test
-        @DisplayName("O3 — 결제 시작에서 재고 부족(재고 5 중 4가 빠져 1, 수량 3)으로 거절되면 PG를 부르지 않고 Outbox 행도 없다")
+        @DisplayName("O3 — 결제 시작에서 재고 부족(재고 5 중 4가 빠져 1, 수량 3)으로 거절되면 PG를 부르지 않고 Outbox 행도 없다. 재고 1 그대로, 우리 Payment FAILED(STOCK_NOT_AVAILABLE)")
         void stockShortageLeavesNoOutbox() {
             // given
             Product product = saveProduct(5);
@@ -184,10 +202,14 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(outboxRepository.findAll()).isEmpty();
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.FAILED);
             assertThat(fakePaymentClient.approveCallCount()).isZero();
+            assertThat(stock(product)).as("차감하지 않았으므로 남은 1 그대로").isEqualTo(1);
+            Payment payment = paymentOf(order);
+            assertThat(payment.getStatus()).isEqualTo(PaymentStatus.FAILED);
+            assertThat(payment.getFailureCode()).isEqualTo(ErrorCode.STOCK_NOT_AVAILABLE.name());
         }
 
         @Test
-        @DisplayName("O4 — 이미 PAID인 주문에 complete가 두 번 와도 Outbox 행은 1개다")
+        @DisplayName("O4 — 이미 PAID인 주문에 complete가 두 번 와도 Outbox 행은 1개이고 우리 주문 PAID, 행은 안 보냄·실패 0회·payload 그대로다")
         void duplicateCompleteRecordsOnce() {
             // given
             Product product = saveProduct(5);
@@ -202,10 +224,18 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // then
             assertThat(outboxRepository.findAll()).hasSize(1);
             assertThat(stock(product)).isEqualTo(4);
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+            PaymentOutbox outbox = outboxOf(order);
+            assertThat(outbox.getPublishedAt()).isNull();
+            assertThat(outbox.getFailedAt()).isNull();
+            assertThat(outbox.getAttemptCount()).isZero();
+            Payment payment = paymentOf(order);
+            assertThat(payloadOf(outbox)).as("두 번째 complete가 payload를 바꾸지 않는다").isEqualTo(new PaymentCompletedEvent(
+                    order.getId(), payment.getId(), payment.getPaymentKey(), PRICE));
         }
 
         @Test
-        @DisplayName("O5 — 승인 타임아웃으로 PAYMENT_UNKNOWN인 주문(수량 2)을 6분 뒤 승인 대사가 PG 조회 DONE 20,000원으로 PAID 확정하면 Outbox 행 1개, payload 금액 20,000")
+        @DisplayName("O5 — 승인 타임아웃으로 PAYMENT_UNKNOWN인 주문(수량 2)을 6분 뒤 승인 대사가 PG 조회 DONE 20,000원으로 PAID 확정하면 Outbox 행 1개, payload 금액 20,000(주문 id·Payment id·paymentKey 일치), 안 보냄·실패 0회")
         void paymentReconciliationRecordsOutbox() {
             // given
             Product product = saveProduct(5);
@@ -224,10 +254,11 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
             assertThat(payloadOf(outboxOf(order)).amount()).isEqualTo(2 * PRICE);
+            assertInitialOutboxOnly(order, 2 * PRICE);
         }
 
         @Test
-        @DisplayName("O6 — 가상계좌(수량 2) 발급만으로는 Outbox 행이 없고, 입금 확정 대기(5분)를 지난 입금 대사 DONE 20,000원으로 PAID가 되면 행 1개")
+        @DisplayName("O6 — 가상계좌(수량 2) 발급만으로는 Outbox 행이 없고, 입금 확정 대기(5분)를 지난 입금 대사 DONE 20,000원으로 PAID가 되면 행 1개(payload 주문 id·Payment id·paymentKey·20,000 일치, 안 보냄·실패 0회)")
         void depositConfirmationRecordsOutbox() {
             // given
             Product product = saveProduct(5);
@@ -248,6 +279,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // then
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
             assertThat(payloadOf(outboxOf(order)).amount()).isEqualTo(2 * PRICE);
+            assertInitialOutboxOnly(order, 2 * PRICE);
         }
 
         @Test
@@ -263,6 +295,27 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
                     PaymentOutbox.paymentCompleted(order.getId(), "{}", LocalDateTime.now())))
                     .isInstanceOf(DataIntegrityViolationException.class);
             assertThat(outboxRepository.findAll()).hasSize(1);
+        }
+
+        @Test
+        @DisplayName("O8 — 여러 상품 주문(10,000원 × 2 + 5,000원 × 3)을 카드 승인하면 Outbox 행 1개, payload 금액은 전체 합계 35,000이다")
+        void multiItemOrderPayloadIsTotal() {
+            // given
+            Product keyboard = productRepository.save(Product.create("키보드", 10_000L, 5));
+            Product mouse = productRepository.save(Product.create("마우스", 5_000L, 5));
+            Order order = orderRepository.save(Order.create(100L,
+                    List.of(new OrderLine(keyboard, 2), new OrderLine(mouse, 3))));
+
+            // when
+            PaymentResponse response = approve(order);
+
+            // then
+            assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
+            assertThat(outboxRepository.findAll()).hasSize(1);
+            assertThat(payloadOf(outboxOf(order))).isEqualTo(new PaymentCompletedEvent(
+                    order.getId(), response.paymentId(), response.paymentKey(), 35_000L));
+            assertThat(stock(keyboard)).isEqualTo(3);
+            assertThat(stock(mouse)).isEqualTo(2);
         }
     }
 
@@ -306,6 +359,9 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // then
             verify(paymentNotifier, times(1)).notifyPaid(any());
             assertThat(outboxOf(order).getPublishedAt()).isNotNull();
+            Payment payment = paymentOf(order);
+            verify(paymentNotifier).notifyPaid(new PaymentCompletedEvent(
+                    order.getId(), payment.getId(), payment.getPaymentKey(), PRICE));
         }
 
         @Test
@@ -418,6 +474,80 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(outboxOf(first).getPublishedAt()).isNotNull();
             assertThat(outboxOf(middle).getAttemptCount()).isEqualTo(1);
             assertThat(outboxOf(last).getPublishedAt()).isNotNull();
+            assertThat(outboxOf(middle).getPublishedAt()).isNull();
+            assertThat(outboxOf(middle).getFailedAt()).isNull();
+            verify(paymentNotifier, times(3)).notifyPaid(any());
+            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(first.getId())));
+            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(middle.getId())));
+            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(last.getId())));
+        }
+
+        @Test
+        @DisplayName("R7 — 보낼 수 있는 행 1개, 백오프로 다음 시도가 10분 뒤인 행, 이미 보낸 행, 멈춘 행이 섞여 있으면 보낼 수 있는 행만 보내고 나머지 셋은 그대로다")
+        void relaysOnlySendableRows() {
+            // given: 주문 id 9001~9004 (Outbox에는 주문 FK가 없다)
+            long sendable = saveRawOutbox(9001L);
+            long backingOff = saveRawOutbox(9002L);
+            long published = saveRawOutbox(9003L);
+            long stopped = saveRawOutbox(9004L);
+            LocalDateTime now = LocalDateTime.now();
+            jdbcTemplate.update("UPDATE payment_outbox SET attempt_count = 1, next_attempt_at = ? WHERE id = ?",
+                    now.plusMinutes(10), backingOff);
+            jdbcTemplate.update("UPDATE payment_outbox SET published_at = ?, next_attempt_at = ? WHERE id = ?",
+                    now.minusMinutes(1), now.minusMinutes(5), published);
+            jdbcTemplate.update("UPDATE payment_outbox SET failed_at = ?, attempt_count = 10, next_attempt_at = ? WHERE id = ?",
+                    now.minusMinutes(1), now.minusMinutes(5), stopped);
+
+            // when
+            int sent = relay.relay();
+
+            // then
+            assertThat(sent).isEqualTo(1);
+            verify(paymentNotifier, times(1)).notifyPaid(any());
+            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(9001L)));
+            assertThat(outboxRepository.findById(sendable).orElseThrow().getPublishedAt()).isNotNull();
+            PaymentOutbox waiting = outboxRepository.findById(backingOff).orElseThrow();
+            assertThat(waiting.getPublishedAt()).isNull();
+            assertThat(waiting.getAttemptCount()).isEqualTo(1);
+            assertThat(outboxRepository.findById(published).orElseThrow().getAttemptCount()).isZero();
+            PaymentOutbox stoppedRow = outboxRepository.findById(stopped).orElseThrow();
+            assertThat(stoppedRow.getPublishedAt()).isNull();
+            assertThat(stoppedRow.getAttemptCount()).isEqualTo(10);
+        }
+
+        @Test
+        @DisplayName("R8 — 회차 건수 상한이 2이고 보낼 행이 3개면 한 회차에 2개만 보내고(next_attempt_at·id 순), 남은 1개는 다음 회차에 보낸다")
+        void relayRespectsBatchSize() {
+            // given: 회차 건수 상한만 2로 줄인 워커 (나머지 설정은 기본값)
+            long firstId = saveRawOutbox(9101L);
+            long secondId = saveRawOutbox(9102L);
+            long thirdId = saveRawOutbox(9103L);
+            LocalDateTime past = LocalDateTime.now().minusMinutes(1);
+            jdbcTemplate.update("UPDATE payment_outbox SET next_attempt_at = ? WHERE id IN (?, ?, ?)",
+                    past, firstId, secondId, thirdId);
+            OutboxProperties smallBatch = new OutboxProperties(
+                    Duration.ofSeconds(5), 2, Duration.ofMinutes(1), Duration.ofMinutes(30), 10);
+            PaymentOutboxRelay smallRelay = new PaymentOutboxRelay(transactional(
+                    new PaymentOutboxService(outboxRepository, smallBatch, jsonMapper)), paymentNotifier);
+
+            // when
+            int first = smallRelay.relay();
+
+            // then
+            assertThat(first).isEqualTo(2);
+            assertThat(outboxRepository.findById(firstId).orElseThrow().getPublishedAt()).isNotNull();
+            assertThat(outboxRepository.findById(secondId).orElseThrow().getPublishedAt()).isNotNull();
+            assertThat(outboxRepository.findById(thirdId).orElseThrow().getPublishedAt()).isNull();
+
+            // when
+            int second = smallRelay.relay();
+            int third = smallRelay.relay();
+
+            // then
+            assertThat(second).isEqualTo(1);
+            assertThat(third).isZero();
+            assertThat(outboxRepository.findById(thirdId).orElseThrow().getPublishedAt()).isNotNull();
+            verify(paymentNotifier, times(3)).notifyPaid(any());
         }
     }
 
@@ -433,6 +563,38 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
     private StartPayingCommand command(Order order) {
         return new StartPayingCommand(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
                 "payment-key-" + order.getId(), PaymentMethod.CARD);
+    }
+
+    private Payment paymentOf(Order order) {
+        return paymentRepository.findByOrderId(order.getId()).orElseThrow();
+    }
+
+    /** 이 주문의 Outbox 행이 테이블에 1개뿐이고, 초기값(안 보냄·멈추지 않음·실패 0회)이며 payload가 그 결제와 같은지 본다. */
+    private void assertInitialOutboxOnly(Order order, long amount) {
+        assertThat(outboxRepository.findAll()).hasSize(1);
+        PaymentOutbox outbox = outboxOf(order);
+        assertThat(outbox.getEventType()).isEqualTo(OutboxEventType.PAYMENT_COMPLETED);
+        assertThat(outbox.getPublishedAt()).isNull();
+        assertThat(outbox.getFailedAt()).isNull();
+        assertThat(outbox.getAttemptCount()).isZero();
+        Payment payment = paymentOf(order);
+        assertThat(payloadOf(outbox)).isEqualTo(new PaymentCompletedEvent(
+                order.getId(), payment.getId(), payment.getPaymentKey(), amount));
+    }
+
+    /** 직접 만든 서비스에 빈과 같은 @Transactional 동작을 입힌다. 없으면 markPublished의 변경이 저장되지 않는다. */
+    private PaymentOutboxService transactional(PaymentOutboxService target) {
+        ProxyFactory factory = new ProxyFactory(target);
+        factory.setProxyTargetClass(true);
+        factory.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
+        return (PaymentOutboxService) factory.getProxy();
+    }
+
+    /** 결제 흐름 없이 Outbox 행만 넣는다. payload는 워커가 읽을 수 있는 실제 결제 완료 JSON이다. */
+    private long saveRawOutbox(long orderId) {
+        String payload = jsonMapper.writeValueAsString(
+                new PaymentCompletedEvent(orderId, orderId, "payment-key-" + orderId, PRICE));
+        return outboxRepository.save(PaymentOutbox.paymentCompleted(orderId, payload, LocalDateTime.now())).getId();
     }
 
     private PaymentOutbox outboxOf(Order order) {

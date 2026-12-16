@@ -38,6 +38,9 @@ class OrderItemMigrationTest {
     private static long canceledOrderId;
     private static long failedOrderId;
     private static long pendingOrderId;
+    private static long repricedOrderId;
+    private static long cancelingOrderId;
+    private static long cancelReviewOrderId;
 
     @BeforeAll
     static void setUp() throws SQLException {
@@ -52,6 +55,11 @@ class OrderItemMigrationTest {
             canceledOrderId = insertLegacyOrder(conn, mouseId, 2, 6_000, "CANCELED");
             failedOrderId = insertLegacyOrder(conn, keyboardId, 1, 10_000, "FAILED");
             pendingOrderId = insertLegacyOrder(conn, mouseId, 5, 15_000, "PENDING");
+            // 주문 당시 키보드가 9,000원이었고 그 뒤 지금 가격 10,000원으로 올랐다: 단가는 product.price가 아니라 9,000이어야 한다
+            repricedOrderId = insertLegacyOrder(conn, keyboardId, 2, 18_000, "PAID");
+            // CANCELED가 아닌 취소 진행·확인 필요 주문: 항목은 아직 취소되지 않았다
+            cancelingOrderId = insertLegacyOrder(conn, mouseId, 1, 3_000, "CANCELING");
+            cancelReviewOrderId = insertLegacyOrder(conn, keyboardId, 2, 20_000, "CANCEL_REVIEW");
         }
 
         // when: V14 적용
@@ -64,7 +72,7 @@ class OrderItemMigrationTest {
     }
 
     @Test
-    @DisplayName("기존 주문 4건이 항목 1개씩으로 옮겨지고, 단가는 total_price / quantity, 수량·상품은 그대로다")
+    @DisplayName("기존 주문 7건이 항목 1개씩으로 옮겨지고, 단가는 지금 상품 가격이 아니라 total_price / quantity(키보드 2개 18,000원 → 9,000), 수량·상품은 그대로이며, 우리 주문 CANCELED만 항목 CANCELED이고 CANCELING·CANCEL_REVIEW를 포함한 나머지는 NOT_CANCELED다")
     void migratesEachOrderToOneItem() throws SQLException {
         // when
         List<Item> items = items();
@@ -74,7 +82,10 @@ class OrderItemMigrationTest {
                 new Item(paidOrderId, keyboardId, 3, 10_000, "NOT_CANCELED"),
                 new Item(canceledOrderId, mouseId, 2, 3_000, "CANCELED"),
                 new Item(failedOrderId, keyboardId, 1, 10_000, "NOT_CANCELED"),
-                new Item(pendingOrderId, mouseId, 5, 3_000, "NOT_CANCELED"));
+                new Item(pendingOrderId, mouseId, 5, 3_000, "NOT_CANCELED"),
+                new Item(repricedOrderId, keyboardId, 2, 9_000, "NOT_CANCELED"),
+                new Item(cancelingOrderId, mouseId, 1, 3_000, "NOT_CANCELED"),
+                new Item(cancelReviewOrderId, keyboardId, 2, 10_000, "NOT_CANCELED"));
     }
 
     @Test

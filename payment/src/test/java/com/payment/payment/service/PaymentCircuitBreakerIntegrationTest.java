@@ -13,8 +13,10 @@ import com.payment.order.domain.Order;
 import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
+import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentMethod;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.domain.PaymentStatus;
 import com.payment.payment.dto.PaymentResponse;
 import com.payment.payment.facade.PaymentFacade;
 import com.payment.payment.facade.PgApproveCircuitBreaker;
@@ -108,7 +110,7 @@ class PaymentCircuitBreakerIntegrationTest extends IntegrationTestSupport {
     }
 
     @Test
-    @DisplayName("서킷에 거절된 주문은 토스가 회복되고 열림 시간이 지난 뒤 같은 주문·같은 키로 다시 누르면 처음부터 진행돼 PAID가 된다")
+    @DisplayName("서킷에 거절된 주문은 토스가 회복되고 열림 시간이 지난 뒤 같은 주문·같은 키로 다시 누르면 처음부터 진행돼 PAID가 된다 (우리 Payment APPROVED 1건)")
     void rejectedOrderCanRetryWithSameKeyAfterRecovery() throws InterruptedException {
         // given
         Product product = saveProduct(100);
@@ -129,6 +131,13 @@ class PaymentCircuitBreakerIntegrationTest extends IntegrationTestSupport {
         assertThat(response.orderStatus()).isEqualTo(OrderStatus.PAID);
         assertThat(orderStatus(rejected)).isEqualTo(OrderStatus.PAID);
         assertThat(stock(product)).as("결과 모름 5건 + 결제 1건").isEqualTo(100 - 6 * 2);
+        Payment payment = paymentRepository.findByOrderId(rejected.getId()).orElseThrow();
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.APPROVED);
+        assertThat(payment.getApprovedAmount()).isEqualTo(rejected.getTotalPrice());
+        assertThat(payment.getFailureCode()).isNull();
+        assertThat(payment.getIdempotencyKey()).isEqualTo("key-" + rejected.getId());
+        assertThat(paymentRepository.findAll().stream().filter(p -> p.getOrderId().equals(rejected.getId())))
+                .as("서킷 거절 때 Payment를 만들지 않았으므로 재요청 뒤 1건").hasSize(1);
     }
 
     /** 주문마다 다른 클라이언트 멱등키와 paymentKey로 결제한다. 같은 주문은 같은 키다. */

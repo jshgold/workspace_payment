@@ -46,7 +46,7 @@ phase 목록과 상세는 `.harness/phases/`, 지금 할 phase는 `CLAUDE.md` 2�
   - `bank_code`, `account_number`, `due_date`(입금 기한): NOT NULL. 만료 판정은 저장한 `due_date`를 기준으로 한다.
   - `secret`: 웹훅 진위 확인 값. 토스 승인 응답에만 있다. NULL이면 "승인 응답을 놓쳐 모름"이다.
   - `check_requested_at`: 웹훅이 "다시 확인해 달라"고 요청한 시각. NULL 허용. 입금 대사가 조회한 뒤 **읽은 값과 같을 때만** 지운다(조회 중에 새로 온 요청을 잃지 않게).
-  - `deposit_seen_at`: 입금 대사 조회에서 `DONE`을 처음 본 시각. NULL 허용. 입금 확정 대기(`virtual-account.md`)에 쓴다. 조회가 `WAITING_FOR_DEPOSIT`이면 지운다.
+  - `deposit_seen_at`: 입금 대사 조회에서 `DONE`을 처음 본 시각. NULL 허용. 입금 확정 대기(`virtual-account.md`)에 쓴다. 조회가 `WAITING_FOR_DEPOSIT`이면 지운다. 단, 입금 기한 만료로 `FAILED`가 될 때는 지우지 않는다(2026-12-16, 읽는 곳이 `WAITING_FOR_DEPOSIT` 주문뿐).
 - **PaymentStatus:**
   - `REQUESTED`(PG 승인 요청 중)
   - `UNKNOWN`(승인 결과 모름. 대사로 확정)

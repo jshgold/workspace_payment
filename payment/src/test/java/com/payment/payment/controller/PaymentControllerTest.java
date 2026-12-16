@@ -60,7 +60,9 @@ class PaymentControllerTest {
                         .content(BODY))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderStatus").value("PAID"))
-                .andExpect(jsonPath("$.amount").value(20000));
+                .andExpect(jsonPath("$.amount").value(20000))
+                .andExpect(jsonPath("$.paymentStatus").value("APPROVED"))
+                .andExpect(jsonPath("$.virtualAccount").doesNotExist());
     }
 
     @Test
@@ -92,35 +94,37 @@ class PaymentControllerTest {
     }
 
     @Test
-    @DisplayName("금액이 없거나 0 이하이면 400이고 Facade를 호출하지 않는다")
+    @DisplayName("금액이 없거나 0 이하이면 (결제 키·결제수단은 올바름) 400이고 Facade를 호출하지 않는다")
     void invalidAmount() throws Exception {
         // when // then
         mockMvc.perform(post(URL)
                         .header("Idempotency-Key", "key-1")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{}"))
+                        .content("""
+                                {"paymentKey": "payment-key-1", "method": "CARD"}
+                                """))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(post(URL)
                         .header("Idempotency-Key", "key-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
-                                {"amount": 0}
+                                {"amount": 0, "paymentKey": "payment-key-1", "method": "CARD"}
                                 """))
                 .andExpect(status().isBadRequest());
         verify(paymentFacade, never()).approve(anyLong(), anyString(), anyLong(), anyString(), any());
     }
 
     @Test
-    @DisplayName("결제 키(paymentKey)가 없거나 공백이거나 200자를 넘으면 400이고 Facade를 호출하지 않는다")
+    @DisplayName("결제 키(paymentKey)가 없거나 공백이거나 200자를 넘으면 (금액·결제수단은 올바름) 400이고 Facade를 호출하지 않는다")
     void invalidPaymentKey() throws Exception {
         // given
         String missing = """
-                {"amount": 20000}
+                {"amount": 20000, "method": "CARD"}
                 """;
         String blank = """
-                {"amount": 20000, "paymentKey": " "}
+                {"amount": 20000, "paymentKey": " ", "method": "CARD"}
                 """;
-        String tooLong = "{\"amount\": 20000, \"paymentKey\": \"" + "p".repeat(201) + "\"}";
+        String tooLong = "{\"amount\": 20000, \"paymentKey\": \"" + "p".repeat(201) + "\", \"method\": \"CARD\"}";
 
         // when // then
         for (String body : new String[] {missing, blank, tooLong}) {
@@ -173,6 +177,7 @@ class PaymentControllerTest {
                                 """))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.orderStatus").value("WAITING_FOR_DEPOSIT"))
+                .andExpect(jsonPath("$.paymentStatus").value("WAITING_FOR_DEPOSIT"))
                 .andExpect(jsonPath("$.virtualAccount.bankCode").value("20"))
                 .andExpect(jsonPath("$.virtualAccount.accountNumber").value("X6000000000000"))
                 .andExpect(jsonPath("$.virtualAccount.dueDate").value("2026-12-05T10:00:00"))
@@ -193,5 +198,21 @@ class PaymentControllerTest {
                         .content(BODY))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value("PAYMENT_006"));
+    }
+
+    @Test
+    @DisplayName("승인 서킷이 열려 Facade가 PAYMENT_GATEWAY_UNAVAILABLE로 거절하면 503과 코드 PAYMENT_017을 응답한다")
+    void circuitOpenIsServiceUnavailable() throws Exception {
+        // given
+        given(paymentFacade.approve(any(), any(), anyLong(), any(), any()))
+                .willThrow(new BusinessException(ErrorCode.PAYMENT_GATEWAY_UNAVAILABLE));
+
+        // when // then
+        mockMvc.perform(post(URL)
+                        .header("Idempotency-Key", "key-1")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(BODY))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("PAYMENT_017"));
     }
 }

@@ -259,6 +259,8 @@ class FakePaymentClientTest {
         assertThat(first.status()).isEqualTo(PgPaymentStatus.WAITING_FOR_DEPOSIT);
         assertThat(first.method()).isEqualTo(PaymentMethod.VIRTUAL_ACCOUNT);
         assertThat(first.approvedAmount()).isEqualTo(30_000L);
+        assertThat(first.virtualAccount().bankCode()).as("기본 발급 은행 코드").isEqualTo("20");
+        assertThat(first.virtualAccount().accountNumber()).as("기본 발급 계좌번호").isEqualTo("X6000000000000");
         assertThat(first.virtualAccount().secret()).isNotBlank();
         assertThat(first.virtualAccount().dueDate()).isAfter(LocalDateTime.now());
         assertThat(replayed).isEqualTo(first);

@@ -30,18 +30,23 @@ class OrderRepositoryTest extends IntegrationTestSupport {
     EntityManager entityManager;
 
     @Test
-    @DisplayName("주문을 저장하면 PENDING 상태와 서버 계산 금액이 DB에 기록된다")
+    @DisplayName("주문을 저장하면 영속성 컨텍스트를 비운 뒤 DB에서 다시 읽어도 우리 주문 PENDING, 회원 100, 서버 계산 금액 3만원, 주문번호·생성 시각이 기록돼 있다")
     void saveOrder() {
         // given
         Product product = productRepository.save(Product.create("키보드", 10_000, 5));
 
         // when
         Order saved = orderRepository.saveAndFlush(Order.create(100L, List.of(new OrderLine(product, 3))));
+        String orderNo = saved.getOrderNo();
+        entityManager.clear();
 
-        // then
+        // then: 1차 캐시가 아니라 DB에서 읽은 값이다
         Order found = orderRepository.findById(saved.getId()).orElseThrow();
+        assertThat(found).isNotSameAs(saved);
         assertThat(found.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(found.getMemberId()).isEqualTo(100L);
         assertThat(found.getTotalPrice()).isEqualTo(30_000L);
+        assertThat(found.getOrderNo()).isEqualTo(orderNo);
         assertThat(found.getCreatedAt()).isNotNull();
     }
 

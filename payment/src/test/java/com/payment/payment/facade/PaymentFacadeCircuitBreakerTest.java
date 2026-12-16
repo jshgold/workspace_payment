@@ -3,6 +3,8 @@ package com.payment.payment.facade;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willReturn;
 import static org.mockito.BDDMockito.willThrow;
@@ -98,10 +100,20 @@ class PaymentFacadeCircuitBreakerTest {
         willThrow(new PaymentGatewayException(PaymentGatewayException.CONNECTION_FAILED)).given(paymentClient).approve(any());
 
         // when
-        approveTimes(5);
+        for (int i = 0; i < 5; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_GATEWAY_ERROR);
+        }
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.OPEN);
+        verify(paymentClient, times(5)).approve(any()); // 연결 실패는 재시도하지 않는다
+        verify(paymentStateService, times(5)).fail(any(), eq(ErrorCode.PAYMENT_GATEWAY_ERROR), isNull());
+        verify(paymentStateService, never()).markUnknown(any(), any(), any());
+
+        // then: 6번째 요청은 결제 시작도 토스 호출도 없이 거절된다
+        assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_GATEWAY_UNAVAILABLE);
+        verify(paymentStateService, times(5)).startPaying(any());
+        verify(paymentClient, times(5)).approve(any());
     }
 
     @Test
@@ -115,11 +127,14 @@ class PaymentFacadeCircuitBreakerTest {
 
         // when
         willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD)).given(paymentClient).approve(any());
-        approveTimes(1);
+        approveSuccessTimes(1);
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
         verify(paymentClient, times(11)).approve(any());
+        verify(paymentStateService, times(5)).fail(any(), eq(ErrorCode.PAYMENT_DECLINED), isNull());
+        verify(paymentStateService, times(5)).fail(any(), eq(ErrorCode.PAYMENT_GATEWAY_ERROR), isNull());
+        verify(paymentStateService, times(1)).complete(any(), any());
     }
 
     @Test
@@ -137,10 +152,13 @@ class PaymentFacadeCircuitBreakerTest {
                 .given(paymentClient).approve(any());
 
         // when
-        approveTimes(3);
+        approveSuccessTimes(3);
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(10)).approve(any()); // 앞 2건 × 2 + 뒤 3건 × 2
+        verify(paymentStateService, times(3)).complete(any(), any());
+        verify(paymentStateService, times(2)).markUnknown(any(), isNull(), isNull());
     }
 
     @Test
@@ -152,10 +170,11 @@ class PaymentFacadeCircuitBreakerTest {
         willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD)).given(paymentClient).approve(any());
 
         // when
-        approveTimes(3);
+        approveSuccessTimes(3);
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(13)).approve(any()); // 열기 5건 × 2 + 시험 3건
     }
 
     @Test
@@ -173,10 +192,11 @@ class PaymentFacadeCircuitBreakerTest {
         willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD)).given(paymentClient).approve(any());
 
         // when
-        approveTimes(3);
+        approveSuccessTimes(3);
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(13)).approve(any()); // 열기 5건 × 2 + 시험 3건 (재고 부족 3건은 토스를 부르지 않음)
     }
 
     @Test
@@ -212,11 +232,147 @@ class PaymentFacadeCircuitBreakerTest {
         willThrow(new IllegalStateException("DB 반영 실패")).given(paymentStateService).complete(any(), any());
 
         // when
-        approveTimes(5);
+        for (int i = 0; i < 5; i++) {
+            assertThat(catchApprove()).isInstanceOf(IllegalStateException.class).hasMessage("DB 반영 실패");
+        }
 
         // then
         assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
         verify(paymentStateService, never()).fail(any(), any(), any());
+        verify(paymentStateService, times(5)).complete(any(), any());
+        // 보상 취소하지 않고 결과 모름(failure_code 없음, approved_amount 기록)으로 남긴다
+        verify(paymentStateService, times(5)).markUnknown(any(), isNull(), eq(AMOUNT));
+        verify(paymentClient, never()).cancel(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("승인 금액 불일치로 보상 취소가 성공해도 서킷에는 실패로 세지 않는다: 불일치 5건 모두 PAYMENT_AMOUNT_MISMATCH 실패로 기록되고 서킷은 닫혀 있다")
+    void compensationSuccessIsNotCounted() {
+        // given: 토스가 서버 금액(20,000)과 다른 10,000으로 승인
+        willReturn(PgApproveResult.done("pg-tx", 10_000L, PaymentMethod.CARD)).given(paymentClient).approve(any());
+
+        // when
+        for (int i = 0; i < 5; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_AMOUNT_MISMATCH);
+        }
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(5)).approve(any());
+        verify(paymentClient, times(5)).cancel(eq("pg-tx"), any(), any());
+        verify(paymentStateService, times(5)).fail(any(), eq(ErrorCode.PAYMENT_AMOUNT_MISMATCH), eq(10_000L));
+        verify(paymentStateService, never()).markUnknown(any(), any(), any());
+        verify(paymentStateService, never()).complete(any(), any());
+    }
+
+    @Test
+    @DisplayName("승인 금액 불일치 뒤 보상 취소가 재시도까지 결과 모름이어도 서킷에는 실패로 세지 않는다: 5건 모두 결과 모름(PAYMENT_CANCEL_FAILED)으로 기록되고 서킷은 닫혀 다음 요청이 토스로 간다")
+    void compensationFailureIsNotCounted() {
+        // given: 토스가 10,000으로 승인하고, 보상 취소는 계속 결과 모름(타임아웃·5xx)
+        willReturn(PgApproveResult.done("pg-tx", 10_000L, PaymentMethod.CARD)).given(paymentClient).approve(any());
+        willThrow(new PaymentTimeoutException()).given(paymentClient).cancel(any(), any(), any());
+
+        // when
+        for (int i = 0; i < 5; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_TIMEOUT);
+        }
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(5)).approve(any());
+        verify(paymentClient, times(10)).cancel(eq("pg-tx"), any(), any()); // 5건 × (첫 취소 + 재시도)
+        verify(paymentStateService, times(5)).markUnknown(any(), eq(ErrorCode.PAYMENT_CANCEL_FAILED), eq(10_000L));
+        verify(paymentStateService, never()).fail(any(), any(), any());
+
+        // then: 다음 요청은 서킷에 막히지 않고 토스로 간다
+        willReturn(PgApproveResult.done("pg-tx", AMOUNT, PaymentMethod.CARD)).given(paymentClient).approve(any());
+        approveSuccessTimes(1);
+        verify(paymentClient, times(6)).approve(any());
+    }
+
+    @Test
+    @DisplayName("최소 호출 수(5건)를 채우기 전에는 결과 모름 4건(재시도 포함 토스 호출 8번, 실패율 100%)이 와도 서킷이 닫혀 있고 5번째 요청이 토스로 간다")
+    void staysClosedBelowMinimumCalls() {
+        // given
+        willThrow(new PaymentTimeoutException()).given(paymentClient).approve(any());
+
+        // when
+        for (int i = 0; i < 4; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_TIMEOUT);
+        }
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(8)).approve(any());
+        willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD)).given(paymentClient).approve(any());
+        approveSuccessTimes(1);
+        verify(paymentClient, times(9)).approve(any());
+    }
+
+    @Test
+    @DisplayName("5건 중 결과 모름 2건 + 성공 3건이면 실패율 40%로 기준(50% 이상) 미만이라 서킷이 닫혀 있다")
+    void staysClosedBelowFailureRate() {
+        // given: 결과 모름 2건 = 토스 호출 4번(재시도 포함), 그 뒤는 성공
+        willThrow(new PaymentTimeoutException())
+                .willThrow(new PaymentTimeoutException())
+                .willThrow(new PaymentTimeoutException())
+                .willThrow(new PaymentTimeoutException())
+                .willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD))
+                .given(paymentClient).approve(any());
+
+        // when
+        for (int i = 0; i < 2; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_TIMEOUT);
+        }
+        approveSuccessTimes(3);
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(7)).approve(any()); // 2건 × 2 + 3건
+        verify(paymentStateService, times(2)).markUnknown(any(), isNull(), isNull());
+        verify(paymentStateService, times(3)).complete(any(), any());
+    }
+
+    @Test
+    @DisplayName("5건 중 성공 2건 + 결과 모름 3건이면 실패율 60%로 기준(50% 이상)을 넘어 서킷이 열리고, 6번째 요청은 결제 시작도 토스 호출도 없이 PAYMENT_GATEWAY_UNAVAILABLE로 거절된다")
+    void opensAtFailureRateAboveThreshold() {
+        // given: 성공 2건 = 토스 호출 2번, 그 뒤는 결과 모름(건마다 재시도 포함 2번)
+        willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD))
+                .willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD))
+                .willThrow(new PaymentTimeoutException())
+                .given(paymentClient).approve(any());
+        approveSuccessTimes(2);
+
+        // when
+        for (int i = 0; i < 3; i++) {
+            assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_TIMEOUT);
+        }
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.OPEN);
+        assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_GATEWAY_UNAVAILABLE);
+        verify(paymentClient, times(8)).approve(any()); // 2건 + 3건 × 2, 6번째는 부르지 않음
+        verify(paymentStateService, times(5)).startPaying(any());
+    }
+
+    @Test
+    @DisplayName("반열기 시험 3건 중 결과 모름 1건 + 성공 2건이면 실패율 33%로 기준(50% 이상) 미만이라 서킷이 닫힌다")
+    void halfOpenClosesWhenOneOfThreeFails() throws InterruptedException {
+        // given: 열림 → 열림 시간 경과. 시험은 성공 → 성공 → 결과 모름(재시도 포함 토스 호출 2번)
+        openCircuit();
+        Thread.sleep(OPEN_WAIT_INITIAL.toMillis() + 100);
+        willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD))
+                .willReturn(PgApproveResult.done("payment-key", AMOUNT, PaymentMethod.CARD))
+                .willThrow(new PaymentTimeoutException())
+                .given(paymentClient).approve(any());
+
+        // when
+        approveSuccessTimes(2);
+        assertThat(errorCode(catchApprove())).isEqualTo(ErrorCode.PAYMENT_TIMEOUT);
+
+        // then
+        assertThat(circuit.state()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(paymentClient, times(14)).approve(any()); // 열기 5건 × 2 + 시험 2건 + 1건 × 2
     }
 
     /** 결과 모름 5건으로 서킷을 연다. 이후 승인 호출은 결과 모름으로 둔다. */
@@ -230,6 +386,13 @@ class PaymentFacadeCircuitBreakerTest {
     private void approveTimes(int n) {
         for (int i = 0; i < n; i++) {
             catchApprove();
+        }
+    }
+
+    /** 성공해야 하는 승인 n건을 보낸다. 예외로 끝나면 삼키지 않고 테스트를 실패시킨다. */
+    private void approveSuccessTimes(int n) {
+        for (int i = 0; i < n; i++) {
+            assertThat(catchApprove()).as("성공해야 하는 승인 요청이 예외로 끝났다").isNull();
         }
     }
 

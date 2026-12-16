@@ -19,6 +19,7 @@ import com.payment.order.domain.OrderLine;
 import com.payment.order.domain.OrderRepository;
 import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.PaymentRepository;
+import com.payment.payment.facade.PaymentCancelFacade;
 import com.payment.payment.facade.PaymentFacade;
 import com.payment.payment.infrastructure.FakePaymentClient;
 import com.payment.product.domain.Product;
@@ -43,6 +44,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ul>
  *   <li>D1: 잠금 순서를 고정하지 않으면(A→B / B→A) MySQL이 데드락을 감지하고 한쪽을 롤백한다(에러 1213). 본 구현 코드는 쓰지 않는다.</li>
  *   <li>D2: 본 구현(상품 id 오름차순 잠금)으로는 [A,B]·[B,A] 주문이 동시에 몰려도 데드락이 없고 재고가 음수가 되지 않는다.</li>
+ *   <li>D4: 복구(취소)도 같은 순서로 잠그므로 [A,B]·[B,A] 우리 주문 PAID를 동시에 취소해도 데드락이 없고 재고가 전부 돌아온다.</li>
  * </ul>
  * 동시성 테스트이므로 @Transactional을 붙이지 않고 데이터는 @AfterEach에서 지운다.
  */
@@ -70,21 +72,27 @@ class MultiItemLockOrderTest extends IntegrationTestSupport {
     private PessimisticLockPaymentStateService stateService;
 
     @Autowired
+    private PaymentCancelStateService cancelStateService;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @Autowired
     private PlatformTransactionManager transactionManager;
 
     private PaymentFacade paymentFacade;
+    private PaymentCancelFacade cancelFacade;
 
     @BeforeEach
     void setUp() {
         fakePaymentClient.reset();
         paymentFacade = new PaymentFacade(stateService, fakePaymentClient);
+        cancelFacade = new PaymentCancelFacade(cancelStateService, fakePaymentClient);
     }
 
     @AfterEach
     void cleanUp() {
+        jdbcTemplate.execute("DELETE FROM payment_cancel");
         paymentRepository.deleteAllInBatch();
         jdbcTemplate.update("DELETE FROM order_item");
         orderRepository.deleteAllInBatch();
@@ -167,6 +175,49 @@ class MultiItemLockOrderTest extends IntegrationTestSupport {
         assertThat(stock(b)).isGreaterThanOrEqualTo(0);
         long paid = orders.stream().filter(o -> orderStatus(o) == OrderStatus.PAID).count();
         assertThat(paid).isEqualTo(succeeded);
+    }
+
+    @Test
+    @DisplayName("D4 — 상품 A·B 재고 각 30, [A,B] 순서로 담은 우리 주문 PAID 10건과 [B,A] 순서로 담은 PAID 10건(각 수량 1, 결제 후 재고 각 10)을 동시에 취소 → 데드락(1213) 없이 20건 모두 성공, 우리 주문 20건 모두 CANCELED, 재고 A·B 모두 초기값 30으로 전부 복구")
+    void mixedItemOrderCancelHasNoDeadlock() throws InterruptedException {
+        // given: 순서대로 결제해 PAID 20건을 만든다 (재고 30 → 10)
+        int initialStock = 30;
+        int ordersPerDirection = 10;
+        Product a = productRepository.save(Product.create("키보드", PRICE, initialStock));
+        Product b = productRepository.save(Product.create("마우스", PRICE, initialStock));
+        List<Order> orders = new ArrayList<>();
+        for (int i = 0; i < ordersPerDirection; i++) {
+            orders.add(saveOrder(a, b));
+            orders.add(saveOrder(b, a));
+        }
+        for (Order order : orders) {
+            paymentFacade.approve(order.getId(), "key-" + order.getId(), order.getTotalPrice(),
+                    "payment-key-" + order.getId(), PaymentMethod.CARD);
+        }
+        assertThat(orders).as("준비 확인: 모두 우리 주문 PAID")
+                .allMatch(o -> orderStatus(o) == OrderStatus.PAID);
+        assertThat(stock(a)).as("준비 확인").isEqualTo(initialStock - orders.size());
+        assertThat(stock(b)).as("준비 확인").isEqualTo(initialStock - orders.size());
+
+        // when
+        long startedAt = System.currentTimeMillis();
+        List<Throwable> failures = cancelConcurrently(orders);
+        long elapsedMs = System.currentTimeMillis() - startedAt;
+
+        // then
+        long deadlocks = failures.stream().filter(e -> mysqlErrorCode(e) == MYSQL_DEADLOCK_ERROR).count();
+        long canceled = orders.stream().filter(o -> orderStatus(o) == OrderStatus.CANCELED).count();
+        log.info("[D4] 재고 A {} · B {} / PAID 주문 {}건([A,B] {} + [B,A] {}) 동시 취소 → 성공 {}, 데드락 {}, 기타 실패 {}, 최종 재고 A {} · B {}, CANCELED {}건, 소요 {}ms",
+                initialStock, initialStock, orders.size(), ordersPerDirection, ordersPerDirection,
+                orders.size() - failures.size(), deadlocks, failures.size() - deadlocks,
+                stock(a), stock(b), canceled, elapsedMs);
+        failures.forEach(e -> log.warn("[D4] 실패", e));
+
+        assertThat(deadlocks).isZero();
+        assertThat(failures).isEmpty();
+        assertThat(canceled).isEqualTo(orders.size());
+        assertThat(stock(a)).as("취소 성공 건수만큼 전부 복구").isEqualTo(initialStock);
+        assertThat(stock(b)).as("취소 성공 건수만큼 전부 복구").isEqualTo(initialStock);
     }
 
     // ---- D3: 잠금 순서 고정 전·후 비교 (재고를 넉넉히 둬서 모든 주문이 잠금 구간까지 간다) ----
@@ -347,6 +398,35 @@ class MultiItemLockOrderTest extends IntegrationTestSupport {
         start.countDown();
         done.await();
         executor.shutdown();
+        return List.copyOf(failures);
+    }
+
+    private List<Throwable> cancelConcurrently(List<Order> orders) throws InterruptedException {
+        ExecutorService executor = Executors.newFixedThreadPool(orders.size());
+        CountDownLatch ready = new CountDownLatch(orders.size());
+        CountDownLatch start = new CountDownLatch(1);
+        CountDownLatch done = new CountDownLatch(orders.size());
+        ConcurrentLinkedQueue<Throwable> failures = new ConcurrentLinkedQueue<>();
+
+        for (Order order : orders) {
+            executor.submit(() -> {
+                ready.countDown();
+                try {
+                    start.await();
+                    cancelFacade.cancel(order.getId(), "cancel-key-" + order.getId(), "단순 변심");
+                } catch (Throwable e) {
+                    failures.add(e);
+                } finally {
+                    done.countDown();
+                }
+            });
+        }
+
+        ready.await();
+        start.countDown();
+        boolean finished = done.await(60, TimeUnit.SECONDS);
+        executor.shutdown();
+        assertThat(finished).as("모든 취소가 60초 안에 끝나야 한다(멈춤 없음)").isTrue();
         return List.copyOf(failures);
     }
 

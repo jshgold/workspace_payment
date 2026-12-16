@@ -171,6 +171,24 @@ class MultiItemOrderPaymentTest extends IntegrationTestSupport {
         assertThat(fakePaymentClient.approveCallCount()).isZero();
     }
 
+    @Test
+    @DisplayName("M3-1 — A(재고 5)×2 + B(재고 1로 줄임)×1, 정상 승인 → B만 재고 0이 되어 상품 SOLD_OUT, A는 재고 3으로 상품 ON_SALE 그대로")
+    void onlyDepletedProductBecomesSoldOut() {
+        // given
+        Order order = saveOrder();
+        setStock(productB, 1);
+
+        // when
+        PaymentResponse response = approve(order);
+
+        // then
+        assertThat(response.orderStatus()).isEqualTo(OrderStatus.PAID);
+        assertThat(stock(productA)).isEqualTo(STOCK_A - QUANTITY_A);
+        assertThat(productStatus(productA)).as("재고가 남은 A는 판매중 그대로").isEqualTo(ProductStatus.ON_SALE);
+        assertThat(stock(productB)).isZero();
+        assertThat(productStatus(productB)).as("재고가 0이 된 B만 품절").isEqualTo(ProductStatus.SOLD_OUT);
+    }
+
     // ---- 취소 ----
 
     @Test
@@ -193,6 +211,34 @@ class MultiItemOrderPaymentTest extends IntegrationTestSupport {
         assertThat(itemCancelStatusesByProduct(order)).containsExactlyInAnyOrder(
                 tuple(productA.getId(), "CANCELED"),
                 tuple(productB.getId(), "CANCELED"));
+    }
+
+    @Test
+    @DisplayName("M4-1 — A×2 + B×1 우리 주문 CANCELED(재고 A 5·B 4로 복구됨)에 새 키로 다시 취소 → ORDER_ALREADY_CANCELED(409), PG 취소 호출 없음, 취소 시도 기록 추가 없음, 재고는 한 번만 복구돼 A 5·B 4 그대로")
+    void cancelAgainWithNewKeyIsRejectedAndRestoresOnce() {
+        // given
+        Order order = saveOrder();
+        approve(order);
+        cancelFacade.cancel(order.getId(), "cancel-key-" + order.getId(), "단순 변심");
+        assertThat(orderStatus(order)).as("준비 확인").isEqualTo(OrderStatus.CANCELED);
+        int cancelCallsBefore = fakePaymentClient.cancelCallCount();
+
+        // when
+        Throwable thrown = catchThrowable(
+                () -> cancelFacade.cancel(order.getId(), "cancel-key-new-" + order.getId(), "단순 변심"));
+
+        // then
+        assertThat(thrown).isInstanceOfSatisfying(BusinessException.class,
+                e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.ORDER_ALREADY_CANCELED));
+        assertThat(fakePaymentClient.cancelCallCount()).as("다시 PG 취소를 부르지 않는다").isEqualTo(cancelCallsBefore);
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM payment_cancel WHERE order_id = ?", Long.class, order.getId()))
+                .as("주문 상태가 바뀌지 않는 거절은 시도가 아니므로 기록하지 않는다").isEqualTo(1L);
+        assertThat(orderStatus(order)).isEqualTo(OrderStatus.CANCELED);
+        assertThat(payment(order).getStatus()).isEqualTo(PaymentStatus.CANCELED);
+        assertThat(stock(productA)).as("두 번 복구되면 7이 된다").isEqualTo(STOCK_A);
+        assertThat(stock(productB)).as("두 번 복구되면 5가 된다").isEqualTo(STOCK_B);
+        assertThat(itemCancelStatuses(order)).hasSize(2).containsOnly("CANCELED");
     }
 
     // ---- 승인 대사 ----
@@ -342,6 +388,10 @@ class MultiItemOrderPaymentTest extends IntegrationTestSupport {
         Product found = productRepository.findById(product.getId()).orElseThrow();
         found.update(found.getName(), found.getPrice(), stock);
         productRepository.save(found);
+    }
+
+    private ProductStatus productStatus(Product product) {
+        return productRepository.findById(product.getId()).orElseThrow().getStatus();
     }
 
     private int stock(Product product) {
