@@ -42,6 +42,9 @@ dependencies {
 
     // 승인 쪽 서킷 브레이커 (phase-05 5-5). Boot starter 없이 코어만 쓰고 PgApproveCircuitBreaker가 직접 만든다.
     implementation("io.github.resilience4j:resilience4j-circuitbreaker:2.3.0")
+
+    // 결제 완료 사건을 슬랙·배송 두 소비자 그룹에 나눠 준다 (phase-06 6-2)
+    implementation("org.springframework.boot:spring-boot-starter-kafka")
     runtimeOnly("com.mysql:mysql-connector-j")
 
     // QueryDSL
@@ -64,6 +67,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-testcontainers")
     testImplementation("org.testcontainers:testcontainers-junit-jupiter")
     testImplementation("org.testcontainers:testcontainers-mysql")
+    testImplementation("org.testcontainers:testcontainers-kafka")
     // 토스 클라이언트 네트워크 장애 테스트 (phase-04 4-6). Jetty·Jackson을 내부에 숨긴 standalone판이라 Boot 4 의존성과 부딪히지 않는다.
     testImplementation("org.wiremock:wiremock-standalone:3.13.1")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")

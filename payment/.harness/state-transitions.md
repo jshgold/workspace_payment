@@ -74,3 +74,12 @@ paths:
 - 부분 취소가 없는 동안 "주문이 `CANCELED`면 모든 항목이 `CANCELED`, 아니면 모든 항목이 `NOT_CANCELED`"가 항상 성립한다.
 - 주문이 `FAILED`·`EXPIRED`로 끝나도 항목은 `NOT_CANCELED` 그대로다. 취소된 적이 없기 때문이다.
 - `CANCELED`인 항목은 다른 상태로 가지 않는다.
+
+## 5. Delivery
+
+| Delivery 흐름 | 전이 | 함께 바뀌는 것 |
+|---|---|---|
+| 생성 | 결제 완료 메시지(Kafka `payment-completed`)를 받으면 `READY`로 생성 | 없음. 우리 주문·Payment를 읽거나 바꾸지 않는다 |
+
+- 지금은 간선이 없다. `READY`에서 다른 상태로 가지 않는다. (6-2, 2026-12-16)
+- `READY → CANCELED` 등은 결제 취소 이벤트를 붙일 때 이 표에 먼저 추가한다. 그때 순서 역전(취소 메시지가 결제 완료보다 먼저 옴)과 출고 뒤 취소를 함께 정한다.

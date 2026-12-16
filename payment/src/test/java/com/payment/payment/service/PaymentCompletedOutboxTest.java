@@ -25,8 +25,8 @@ import com.payment.order.domain.OrderStatus;
 import com.payment.payment.domain.OutboxEventType;
 import com.payment.payment.domain.Payment;
 import com.payment.payment.domain.PaymentCompletedEvent;
+import com.payment.payment.domain.PaymentEventPublisher;
 import com.payment.payment.domain.PaymentMethod;
-import com.payment.payment.domain.PaymentNotifier;
 import com.payment.payment.domain.PaymentOutbox;
 import com.payment.payment.domain.PaymentOutboxRepository;
 import com.payment.payment.domain.PaymentRepository;
@@ -59,12 +59,11 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.interceptor.TransactionInterceptor;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.client.HttpServerErrorException;
 
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 결제 완료 Outbox(phase-06 6-1)를 실제 MySQL로 검증한다. 알림 출구(PaymentNotifier = 슬랙)만 목으로 바꾼다.
+ * 결제 완료 Outbox(phase-06 6-1)를 실제 MySQL로 검증한다. 발행 출구(PaymentEventPublisher = Kafka)만 목으로 바꾼다. (6-2에서 슬랙 → Kafka. Kafka를 거친 슬랙·배송은 PaymentCompletedKafkaTest)
  * <ul>
  *   <li>기록: 우리 주문을 PAID로 바꾸는 세 경로가 같은 트랜잭션에서 행을 남기고, 롤백·거절이면 남기지 않는다.</li>
  *   <li>전달: 워커(스케줄러는 테스트에서 꺼져 있어 직접 부른다)가 보내고, 보낸 행은 다시 보내지 않는다. 실패는 백오프·멈춤.</li>
@@ -76,7 +75,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
     private static final long PRICE = 10_000L;
 
     @MockitoBean
-    private PaymentNotifier paymentNotifier;
+    private PaymentEventPublisher eventPublisher;
 
     @MockitoSpyBean
     private PaymentOutboxService outboxService;
@@ -140,7 +139,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
     class Record {
 
         @Test
-        @DisplayName("O1 — 카드 승인(상품 1 × 재고 5, 수량 2)이 커밋되면 Outbox 행 1개(PAYMENT_COMPLETED, 안 보냄, 실패 0회, 바로 보낼 수 있음)가 생기고 payload는 그 결제다. 알림은 아직 나가지 않는다")
+        @DisplayName("O1 — 카드 승인(상품 1 × 재고 5, 수량 2)이 커밋되면 Outbox 행 1개(PAYMENT_COMPLETED, 안 보냄, 실패 0회, 바로 보낼 수 있음)가 생기고 payload는 그 결제다. Kafka로는 아직 나가지 않는다")
         void cardApprovalRecordsOutbox() {
             // given
             Product product = saveProduct(5);
@@ -158,7 +157,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(outbox.getNextAttemptAt()).isBeforeOrEqualTo(LocalDateTime.now());
             assertThat(payloadOf(outbox)).isEqualTo(new PaymentCompletedEvent(
                     order.getId(), response.paymentId(), response.paymentKey(), 2 * PRICE));
-            verify(paymentNotifier, never()).notifyPaid(any());
+            verify(eventPublisher, never()).publishPaid(any());
             assertThat(orderStatus(order)).isEqualTo(OrderStatus.PAID);
             assertThat(stock(product)).isEqualTo(3);
         }
@@ -330,7 +329,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             Product product = saveProduct(5);
             Order order = saveOrder(product, 2);
             PaymentResponse response = approve(order);
-            verify(paymentNotifier, never()).notifyPaid(any());
+            verify(eventPublisher, never()).publishPaid(any());
 
             // when: 다시 뜬 서버의 워커 두 회차
             int first = relay.relay();
@@ -339,13 +338,13 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // then
             assertThat(first).isEqualTo(1);
             assertThat(second).isZero();
-            verify(paymentNotifier, times(1)).notifyPaid(new PaymentCompletedEvent(
+            verify(eventPublisher, times(1)).publishPaid(new PaymentCompletedEvent(
                     order.getId(), response.paymentId(), response.paymentKey(), 2 * PRICE));
             assertThat(outboxOf(order).getPublishedAt()).isNotNull();
         }
 
         @Test
-        @DisplayName("R2 — 결제 완료 뒤 고객이 취소해 우리 주문이 CANCELED여도 워커는 지금 주문 상태를 읽지 않고 결제 완료 알림을 보낸다")
+        @DisplayName("R2 — 결제 완료 뒤 고객이 취소해 우리 주문이 CANCELED여도 워커는 지금 주문 상태를 읽지 않고 결제 완료를 Kafka로 보낸다")
         void sendsEvenIfCanceledLater() {
             // given
             Product product = saveProduct(5);
@@ -357,22 +356,22 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             relay.relay();
 
             // then
-            verify(paymentNotifier, times(1)).notifyPaid(any());
+            verify(eventPublisher, times(1)).publishPaid(any());
             assertThat(outboxOf(order).getPublishedAt()).isNotNull();
             Payment payment = paymentOf(order);
-            verify(paymentNotifier).notifyPaid(new PaymentCompletedEvent(
+            verify(eventPublisher).publishPaid(new PaymentCompletedEvent(
                     order.getId(), payment.getId(), payment.getPaymentKey(), PRICE));
         }
 
         @Test
-        @DisplayName("R3 — 슬랙 503이면 실패 1회, 다음 시도는 1분 뒤로 미뤄져 곧바로 다음 회차는 보내지 않는다. 1분이 지나면 다시 보내 성공한다")
+        @DisplayName("R3 — Kafka 발행이 실패(ack 타임아웃)하면 실패 1회, 다음 시도는 1분 뒤로 미뤄져 곧바로 다음 회차는 보내지 않는다. 1분이 지나면 다시 보내 성공한다")
         void failureBacksOffThenSucceeds() {
             // given
             Product product = saveProduct(5);
             Order order = saveOrder(product, 1);
             approve(order);
-            doThrow(HttpServerErrorException.create(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "503", null, null, null))
-                    .when(paymentNotifier).notifyPaid(any());
+            doThrow(new IllegalStateException("Kafka ack 타임아웃"))
+                    .when(eventPublisher).publishPaid(any());
 
             // when
             LocalDateTime before = LocalDateTime.now();
@@ -388,16 +387,16 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
 
             // when: 곧바로 다음 회차
             assertThat(relay.relay()).isZero();
-            verify(paymentNotifier, times(1)).notifyPaid(any());
+            verify(eventPublisher, times(1)).publishPaid(any());
 
-            // when: 1분이 지나고 슬랙이 돌아옴
-            reset(paymentNotifier);
+            // when: 1분이 지나고 Kafka가 돌아옴
+            reset(eventPublisher);
             moveNextAttemptToPast(order);
             int sent = relay.relay();
 
             // then
             assertThat(sent).isEqualTo(1);
-            verify(paymentNotifier, times(1)).notifyPaid(any());
+            verify(eventPublisher, times(1)).publishPaid(any());
             assertThat(outboxOf(order).getPublishedAt()).isNotNull();
             assertThat(outboxOf(order).getAttemptCount()).as("성공은 실패 횟수를 늘리지 않는다").isEqualTo(1);
         }
@@ -410,7 +409,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             Order order = saveOrder(product, 1);
             approve(order);
             jdbcTemplate.update("UPDATE payment_outbox SET attempt_count = 9 WHERE order_id = ?", order.getId());
-            doThrow(new IllegalStateException("슬랙 장애")).when(paymentNotifier).notifyPaid(any());
+            doThrow(new IllegalStateException("Kafka 장애")).when(eventPublisher).publishPaid(any());
 
             // when
             relay.relay();
@@ -424,11 +423,11 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             // when: 시각이 지나도
             moveNextAttemptToPast(order);
             assertThat(relay.relay()).isZero();
-            verify(paymentNotifier, times(1)).notifyPaid(any());
+            verify(eventPublisher, times(1)).publishPaid(any());
         }
 
         @Test
-        @DisplayName("R5 — 슬랙으로 보낸 직후 published_at 기록이 실패하면 다음 회차에 한 번 더 보낸다(허용한 중복). 그 회차에 기록되면 더는 보내지 않는다")
+        @DisplayName("R5 — Kafka로 보낸 직후 published_at 기록이 실패하면 다음 회차에 한 번 더 보낸다(허용한 중복). 그 회차에 기록되면 더는 보내지 않는다")
         void resendsOnceWhenPublishRecordFails() {
             // given
             Product product = saveProduct(5);
@@ -446,14 +445,14 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(first).isZero();
             assertThat(second).isEqualTo(1);
             assertThat(third).isZero();
-            verify(paymentNotifier, times(2)).notifyPaid(any());
+            verify(eventPublisher, times(2)).publishPaid(any());
             PaymentOutbox outbox = outboxOf(order);
             assertThat(outbox.getPublishedAt()).isNotNull();
             assertThat(outbox.getAttemptCount()).as("발송은 성공했으므로 실패로 세지 않는다").isZero();
         }
 
         @Test
-        @DisplayName("R6 — 행 셋 중 가운데 주문의 슬랙 발송만 실패해도 나머지 둘은 같은 회차에 보내진다")
+        @DisplayName("R6 — 행 셋 중 가운데 주문의 Kafka 발행만 실패해도 나머지 둘은 같은 회차에 보내진다")
         void oneFailureDoesNotBlockOthers() {
             // given
             Product product = saveProduct(10);
@@ -463,8 +462,8 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             approve(first);
             approve(middle);
             approve(last);
-            doThrow(new IllegalStateException("슬랙 장애")).when(paymentNotifier)
-                    .notifyPaid(org.mockito.ArgumentMatchers.argThat(e -> e != null && e.orderId().equals(middle.getId())));
+            doThrow(new IllegalStateException("Kafka 장애")).when(eventPublisher)
+                    .publishPaid(org.mockito.ArgumentMatchers.argThat(e -> e != null && e.orderId().equals(middle.getId())));
 
             // when
             int sent = relay.relay();
@@ -476,10 +475,10 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(outboxOf(last).getPublishedAt()).isNotNull();
             assertThat(outboxOf(middle).getPublishedAt()).isNull();
             assertThat(outboxOf(middle).getFailedAt()).isNull();
-            verify(paymentNotifier, times(3)).notifyPaid(any());
-            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(first.getId())));
-            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(middle.getId())));
-            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(last.getId())));
+            verify(eventPublisher, times(3)).publishPaid(any());
+            verify(eventPublisher).publishPaid(argThat(e -> e != null && e.orderId().equals(first.getId())));
+            verify(eventPublisher).publishPaid(argThat(e -> e != null && e.orderId().equals(middle.getId())));
+            verify(eventPublisher).publishPaid(argThat(e -> e != null && e.orderId().equals(last.getId())));
         }
 
         @Test
@@ -503,8 +502,8 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
 
             // then
             assertThat(sent).isEqualTo(1);
-            verify(paymentNotifier, times(1)).notifyPaid(any());
-            verify(paymentNotifier).notifyPaid(argThat(e -> e != null && e.orderId().equals(9001L)));
+            verify(eventPublisher, times(1)).publishPaid(any());
+            verify(eventPublisher).publishPaid(argThat(e -> e != null && e.orderId().equals(9001L)));
             assertThat(outboxRepository.findById(sendable).orElseThrow().getPublishedAt()).isNotNull();
             PaymentOutbox waiting = outboxRepository.findById(backingOff).orElseThrow();
             assertThat(waiting.getPublishedAt()).isNull();
@@ -528,7 +527,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             OutboxProperties smallBatch = new OutboxProperties(
                     Duration.ofSeconds(5), 2, Duration.ofMinutes(1), Duration.ofMinutes(30), 10);
             PaymentOutboxRelay smallRelay = new PaymentOutboxRelay(transactional(
-                    new PaymentOutboxService(outboxRepository, smallBatch, jsonMapper)), paymentNotifier);
+                    new PaymentOutboxService(outboxRepository, smallBatch, jsonMapper)), eventPublisher);
 
             // when
             int first = smallRelay.relay();
@@ -547,7 +546,7 @@ class PaymentCompletedOutboxTest extends IntegrationTestSupport {
             assertThat(second).isEqualTo(1);
             assertThat(third).isZero();
             assertThat(outboxRepository.findById(thirdId).orElseThrow().getPublishedAt()).isNotNull();
-            verify(paymentNotifier, times(3)).notifyPaid(any());
+            verify(eventPublisher, times(3)).publishPaid(any());
         }
     }
 

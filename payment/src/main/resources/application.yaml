@@ -16,6 +16,18 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  kafka:   # phase-06 6-2 (decisions.md "Kafka 구성")
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all             # 브로커가 받았다(ack)고 해야 워커가 published_at을 찍는다. 멱등 producer는 기본으로 켜져 있다
+      properties:
+        max.block.ms: 5000           # 브로커를 못 찾을 때 send가 막히는 최대 시간 (기본 60초)
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000   # ack를 기다리는 전체 상한. 넘으면 실패 → Outbox 백오프 (기본 2분)
+    consumer:
+      auto-offset-reset: earliest    # 그룹이 처음 붙을 때 이미 쌓인 결제 완료도 받는다
+    listener:
+      ack-mode: record      # 메시지 하나를 처리하고 돌아오면 그 offset을 커밋한다
   task:
     scheduling:
       pool:
@@ -56,6 +68,12 @@ app:
     initial-backoff: 1m     # 슬랙 실패 시 1분부터 두 배씩
     max-backoff: 30m
     max-attempts: 10        # 10회 실패(약 2시간 반)하면 failed_at을 찍고 멈춤
+  # Kafka 소비자(슬랙·배송) 재시도 (phase-06 6-2, 운영 근거 없는 초기값). 실패한 메시지에서 멈춰 끝없이 다시 시도, DLT는 다시 해도 같은 실패만
+  kafka:
+    consumer-retry:
+      initial-interval: 1m
+      max-interval: 30m
+      error-log-from-attempt: 10   # 같은 메시지가 10번째 실패한 때부터 log.error
   notification:
     slack:
       webhook-url: ${SLACK_WEBHOOK_URL:}   # 시크릿. 비어 있으면 슬랙 대신 로그(LogPaymentNotifier)
