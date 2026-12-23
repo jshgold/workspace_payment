@@ -18,7 +18,7 @@ paths:
 | 흐름 | 전이 |
 |---|---|
 | 승인 시작 | `PENDING → PAYING` |
-| 결제 시작 거절 (PG 호출 전: 재고 부족, 요청 금액 불일치) | `PENDING → FAILED` |
+| 결제 시작 거절 (PG 호출 전: 재고 부족, 요청 금액 불일치. **이후 추가 예정:** 승인 서킷 열림, 2026-12-23 결정·구현 전) | `PENDING → FAILED` |
 | 승인 결과 | `PAYING → PAID` / `PAYING → FAILED` / `PAYING → PAYMENT_UNKNOWN` / `PAYING → WAITING_FOR_DEPOSIT`(가상계좌 발급) |
 | 결과 모름 대사 | `PAYMENT_UNKNOWN → PAID` / `PAYMENT_UNKNOWN → FAILED` / `PAYMENT_UNKNOWN → WAITING_FOR_DEPOSIT` |
 | 서버 중단 추정 대사 | `PAYING`(N분 경과) `→ PAID` / `→ FAILED` / `→ WAITING_FOR_DEPOSIT` |
