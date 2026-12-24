@@ -40,3 +40,4 @@ phase-03 마지막 질문("PG 승인은 성공했는데 서버가 죽으면?")�
 | 19 | 슬랙 알림이 한 번 중복될 수 있음 | 보낸 직후 기록 전에 서버가 죽으면 한 번 더 보낸다. 슬랙 웹훅에 멱등키가 없다 | `docs/evidence/payment-outbox-slack.md` R5 |
 | 20 | 부분 취소 없음 | 결제와 취소는 주문 전체 단위다. phase-08에서 구현한다 | `intent.md` 6절, `phases/phase-08.md` |
 | 21 | 서버 한 대 전제 | 대사·만료·Outbox 워커가 서버 여러 대에서 동시에 도는 경우를 다루지 않는다. phase-08에서 재현부터 한다 | `phases/phase-08.md` |
+| 22 | DLT 메시지를 다시 넣을 수단이 없음 (2026-12-24 추가) | `payment-completed.DLT`를 읽는 소비자가 없고, 옮길 때 `log.error`만 남긴다(`KafkaConfig.java:93`). 슬랙 4xx·읽을 수 없는 payload로 DLT에 간 메시지는 원인을 고친 뒤 사람이 Kafka CLI로 읽어 원래 토픽에 다시 넣는다. DLT도 보관 7일이라 그 뒤에는 Outbox `published_at`을 `NULL`로 되돌려 다시 보낸다(배송은 중복을 거름) | decisions.md "슬랙 소비자 실패 처리", `docs/slack-consumer-retry-scaling-discussion.md` A절 |

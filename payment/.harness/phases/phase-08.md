@@ -22,6 +22,15 @@
 
 ---
 
+- [ ] **8-0. phase-07에서 미뤄 둔 작업 (2026-12-24 추가)**
+  - 세 가지 모두 결정은 났고 구현만 남았다. 논의 경위와 구현할 때 정할 것은 `docs/deferred-work-discussion.md`.
+    1. 승인 서킷이 열렸을 때의 거절을 우리 주문 `FAILED` + Payment `FAILED`(`PAYMENT_GATEWAY_UNAVAILABLE`)로 기록 (`decisions.md` 83줄). 정할 것: 1-1 같은 키 재전송 응답
+    2. 취소에도 서킷 적용. 열린 동안 상태 변경 전 503, DB 기록 없이 주문 id `log.warn` (`decisions.md` 81줄). 정할 것: 2-1 승인 서킷과 같이 쓸지, 2-2 실패로 셀 것, 2-3 503 코드·문구
+    3. 필요 없는 취소(카드·입금 전)에 온 환불 계좌: 무시는 그대로, 주문 id·결제수단만 `log.warn` (`decisions.md` 78줄). 정할 것: 3-1(선택) `REFUND_ACCOUNT_REQUIRED` 로그에 주문 id
+  - 1은 `intent.md` 5절·`state-transitions.md` 1절의 "이후 변경 예정" 표시를 구현과 함께 지운다.
+  - 2는 8-4의 "서킷 브레이커를 서버마다 둘지" 논의와 이어진다.
+  - 이 phase 파일은 아직 사용자 검토 전 초안이다. 8-0을 이 phase에 둘지는 검토 때 정한다.
+
 - [ ] **8-1. 부분 취소: 토스 문서 확인과 설계 결정**
   - 코드를 쓰지 않는다. 결정을 `decisions.md` → 이 파일 → `intent.md`·`state-transitions.md` → 논의 문서(`docs/partial-cancel-discussion.md`) 순서로 남긴다(CLAUDE.md 13번).
   - **시작 전에 정할 것**
