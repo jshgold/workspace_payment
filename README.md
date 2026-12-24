@@ -1,5 +1,7 @@
 # 주문·결제 백엔드: 재고 동시성과 "결과 모름" 처리
 
+[![CI](https://github.com/jshgold/workspace_payment/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jshgold/workspace_payment/actions/workflows/ci.yml)
+
 토스페이먼츠와 연동한 커머스 주문·결제 백엔드입니다. 개인 학습 프로젝트입니다.
 기능을 넓히기보다 **같은 문제를 여러 방법으로 풀고, 테스트와 측정으로 비교하는 데** 집중했습니다.
 
@@ -19,6 +21,7 @@
 | 외부 연동 | 토스페이먼츠 결제 API (카드, 가상계좌), 슬랙 Incoming Webhook |
 | 장애 대응 | Resilience4j Circuit Breaker |
 | 테스트 | JUnit 5, Testcontainers (MySQL, Redis, Kafka), WireMock, k6 |
+| CI | GitHub Actions |
 
 ## 다룬 문제와 결과
 
@@ -172,6 +175,8 @@ docker compose up -d
 ./gradlew test --tests "*MultiItemLockOrderTest" --console=plain
 ./gradlew test --tests "*PessimisticLockStockDecreaseServiceTest" --console=plain
 ```
+
+`main`으로 올린 PR과 `main` 푸시마다 GitHub Actions가 `./gradlew test`를 실행합니다([`ci.yml`](.github/workflows/ci.yml)). 이 검사를 통과해야 `main`에 머지할 수 있습니다. 측정용 테스트(`@Tag("measurement")`)는 제외합니다.
 
 부하 측정 스크립트는 `payment/k6/perf/`에 있습니다. 시나리오 정의는 [`payment/docs/performance-test-scenarios.md`](payment/docs/performance-test-scenarios.md)에 있습니다.
 
