@@ -34,6 +34,7 @@ RDB와 외부 미들웨어(Redis, Kafka, Elasticsearch, S3, 외부 API 등)에 �
 
 1. **DB 커밋 후 미들웨어 반영 (`AFTER_COMMIT` 이벤트):**
    - 캐시 무효화/갱신, 검색 인덱싱, Kafka 발행, 알림 발송은 도메인 이벤트를 발행하고 `@TransactionalEventListener(phase = AFTER_COMMIT)`에서 처리한다.
+   - **예외:** 유실되면 안 되는 발행·알림은 이 방식을 쓰지 않고 아래 3번 Outbox를 쓴다. 이벤트가 프로세스 메모리에만 있어 커밋 직후 서버가 죽으면 사라지기 때문이다. 결제 완료 알림·배송 접수가 여기에 해당한다. (phase-06)
    - **리스너에서 DB 쓰기가 필요하면 반드시 `@Async`를 함께 붙인다.** `AFTER_COMMIT` 시점에는 기존 트랜잭션 리소스가 아직 묶여 있어서, `@Async` 없이 `REQUIRED`로 쓰면 커밋되지 않고 조용히 유실된다. (`REQUIRES_NEW`는 4번에서 금지했으므로 `@Async`로 해결한다.)
    - `@Async` 사용 시 `@EnableAsync`와 전용 `ThreadPoolTaskExecutor` 설정을 함께 둔다. 기본 executor에 맡기지 않는다.
 2. **선(先) 외부 I/O -> 후(後) DB 트랜잭션 (Facade 분리):**

@@ -69,7 +69,7 @@ class PaymentReconciliationTest extends IntegrationTestSupport {
     private static final int QUANTITY = 2;
     private static final long SERVER_AMOUNT = PRICE * QUANTITY;
 
-    /** 대사 기준 5분(intent 8절)을 넘긴 시간 */
+    /** 대사 기준 5분(decisions.md)을 넘긴 시간 */
     private static final int AGED_MINUTES = 6;
 
     @Autowired

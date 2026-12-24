@@ -33,7 +33,7 @@ spring:
       pool:
         size: 3   # 대사·만료·Outbox 워커가 서로 기다리지 않게 (phase-06 6-1)
 
-# 대사·만료 (phase-04 4-4, intent 8절). 모두 운영 근거 없는 초기값이다. 회차 로그를 보고 조정한다.
+# 대사·만료 (phase-04 4-4, decisions.md). 모두 운영 근거 없는 초기값이다. 회차 로그를 보고 조정한다.
 app:
   scheduling:
     enabled: true   # 통합 테스트는 IntegrationTestSupport에서 끈다

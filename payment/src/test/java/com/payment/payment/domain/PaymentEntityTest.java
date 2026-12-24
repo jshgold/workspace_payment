@@ -8,7 +8,7 @@ import com.payment.common.exception.ErrorCode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-/** phase-05 5-4: 결제수단과 가상계좌 입금 대기 간선. (intent.md Payment 전이표) */
+/** phase-05 5-4: 결제수단과 가상계좌 입금 대기 간선. (state-transitions.md Payment 전이표) */
 class PaymentEntityTest {
 
     private Payment requested(PaymentMethod method) {

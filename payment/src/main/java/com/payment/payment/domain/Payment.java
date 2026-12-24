@@ -231,7 +231,7 @@ public class Payment {
 
     /**
      * 취소가 무산됐을 때 주문을 입금 대기로 돌려야 하는지. 주문은 어디서 취소를 시작했는지 기억하지 않으므로 Payment 상태로 정한다.
-     * {@code WAITING_FOR_DEPOSIT}이면 입금 대기, {@code APPROVED}면 결제 완료로 돌아간다. (intent 5절, 5-4)
+     * {@code WAITING_FOR_DEPOSIT}이면 입금 대기, {@code APPROVED}면 결제 완료로 돌아간다. (state-transitions.md 1절, 5-4)
      *
      * @throws IllegalStateException 취소가 진행될 수 없는 결제 상태
      */

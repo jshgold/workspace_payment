@@ -1,7 +1,7 @@
 package com.payment.payment.domain;
 
 /**
- * 취소 시도의 상태. 허용되는 전이는 {@code .harness/intent.md}의 PaymentCancel 전이표를 따른다.
+ * 취소 시도의 상태. 허용되는 전이는 {@code .harness/state-transitions.md}의 PaymentCancel 전이표를 따른다.
  */
 public enum PaymentCancelStatus {
 

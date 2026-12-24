@@ -87,7 +87,7 @@
 → [`payment/docs/evidence/payment-performance-throughput-3307.md`](payment/docs/evidence/payment-performance-throughput-3307.md), [`payment/docs/docker-mac-disk-io.md`](payment/docs/docker-mac-disk-io.md)
 
 같은 측정에서 알게 된 것:
-- 잠그는 행 수 자체는 비용이 작았습니다. **같은 행에 요청이 몰릴 때** 비용이 커졌습니다. 항목 20개를 200건이 공유하면 승인 p95가 1.47초였고, 항목 1개는 0.5초였습니다.
+- 잠그는 행 수 자체는 비용이 작았습니다. **같은 행에 요청이 몰릴 때** 비용이 커졌습니다. 항목 20개를 200건이 공유하면 승인 응답이 평균 1.47초였고, 항목 1개는 0.5초였습니다.
 - 가상 스레드를 켜자 짧은 트랜잭션은 빨라졌습니다. 경합이 있는 경우는 오히려 느려졌습니다. 병목이 Tomcat 스레드에서 커넥션 풀 앞으로 옮겨 갔습니다.
 → [`payment/docs/evidence/payment-performance-burst.md`](payment/docs/evidence/payment-performance-burst.md)
 
@@ -188,7 +188,7 @@ com.payment
 
 각 도메인은 `controller → facade → service → domain` 방향으로만 의존합니다. 외부 I/O와 DB 트랜잭션을 나눠야 할 때 facade를 씁니다. `REQUIRES_NEW`는 쓰지 않습니다. 커넥션 2개를 동시에 쥐어 풀 데드락이 날 수 있기 때문입니다.
 
-## 진행 상황 (2026-12-21)
+## 진행 상황 (2026-12-24)
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
@@ -196,8 +196,8 @@ com.payment
 | phase-03 ~ 04 | 주문·결제, 멱등성, 토스 실제 연동, 대사·만료 | 완료 |
 | phase-05 | 다중 상품 주문, 성능 측정, 가상계좌, 승인 서킷 브레이커 | 완료 |
 | phase-06 | 결제 완료 Outbox, 슬랙 알림, Kafka, 배송 접수 | 완료 |
-| phase-07 | 새 기능 없이 지금까지의 설계 결정 되짚기 | 진행 중 (7-5 가상계좌) |
-| phase-08 | 부분 취소, 서버 두 대 대응 | 초안 |
+| phase-07 | 새 기능 없이 지금까지의 설계 결정 되짚기 | 완료 |
+| phase-08 | phase-07에서 미뤄 둔 작업 3개(서킷 거절 기록, 취소 서킷, 환불 계좌 로그), 부분 취소, 서버 두 대 대응 | 초안 (구현 전) |
 
 ## 알려진 한계
 
@@ -218,7 +218,6 @@ com.payment
 | [`payment/.harness/intent.md`](payment/.harness/intent.md) | 도메인 용어, 비즈니스 규칙 (규칙의 기준 문서) |
 | [`payment/.harness/decisions.md`](payment/.harness/decisions.md) | 설계 결정 기록: 무엇을 골랐는지, 왜 골랐는지, 언제 정했는지 |
 | [`payment/.harness/phases/`](payment/.harness/phases/) | 단계별 작업 목록 (phase-00 ~ 08) |
-| [`payment/docs/*-discussion.md`](payment/docs/) | 기능별 설계 논의: 선택지, 처음 제안, 바뀐 결정 |
 | [`payment/docs/evidence/`](payment/docs/evidence/) | 실험·측정 기록: 문제 → 테스트 → 결과 → 알게 된 것 |
 | [`payment/docs/troubleshooting/`](payment/docs/troubleshooting/) | 문제 추적 기록 |
 

@@ -1,7 +1,7 @@
 package com.payment.order.domain;
 
 /**
- * 주문 상태. 허용되는 전이는 {@code .harness/intent.md}의 상태 전이표를 따른다. 전이는 {@link Order}의 도메인 메서드에서만 일어난다.
+ * 주문 상태. 허용되는 전이는 {@code .harness/state-transitions.md}의 Order 전이표를 따른다. 전이는 {@link Order}의 도메인 메서드에서만 일어난다.
  */
 public enum OrderStatus {
 

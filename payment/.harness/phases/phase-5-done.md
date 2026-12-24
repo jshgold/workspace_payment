@@ -13,13 +13,13 @@
   - 남길 것
     - phase-02 비교 구현 중 낙관적 락을 뺀 나머지(락 없음, Atomic Update, 비관적, Named Lock, Redis). `ProductRepository.decreaseStockIfAvailable`은 phase-02 `AtomicUpdateStockDecreaseService`가 쓰므로 남긴다.
     - `docs/lock-comparison.md`의 낙관적 락 측정 기록. 지우지 않고 "구현은 phase-05에서 제거"라고 한 줄 남긴다.
-  - `intent.md` 7절 "결제 재고 차감에 쓸 락 전략" 빈칸을 갱신한다. (이유 칸은 사용자 작성)
+  - `decisions.md` "결제 재고 차감에 쓸 락 전략" 빈칸을 갱신한다. (이유 칸은 사용자 작성)
   - **완료 조건:** 컴파일 통과, 결제·주문 패키지 테스트와 남은 phase-02 락 전략 테스트가 모두 통과한다. `version` 컬럼 없이 `ddl-auto: validate`로 앱이 뜬다.
   - **학습 포인트:** 쓰지 않는 구현을 남겨 두면 어떤 비용이 드나? 6''(Redisson leaseTime 초과) 실험에서 재고가 어긋나지 않았던 것은 `@Version` 덕분이었을까? (지운 뒤 10회 반복해도 같았다. 차감 트랜잭션이 lease 간격으로 하나씩 실행돼 겹치지 않았기 때문이다. `docs/lock-comparison.md` 참고) 분산 락이 풀렸을 때 정합성은 무엇으로 지키나?
 
 - [x] **5-2. 리뷰 보고서 미반영 테스트 보강**
   - **목적:** 5-3(다중 상품)에서 주문 모델이 바뀌기 전에, 지금 동작을 지키는 테스트를 채워 회귀를 잡을 안전망을 만든다.
-  - **1단계. 분류:** `docs/code-review/`의 보고서(23개)에서 "테스트 없음"·"부분"·"assertion이 약함"으로 남은 지적을 모아, 현재 테스트 코드와 `intent.md` 7절 기준으로 하나씩 분류한다.
+  - **1단계. 분류:** `docs/code-review/`의 보고서(23개)에서 "테스트 없음"·"부분"·"assertion이 약함"으로 남은 지적을 모아, 현재 테스트 코드와 `decisions.md` 기준으로 하나씩 분류한다.
     - 이미 있음 (다른 테스트가 확인함. 어느 테스트인지 적는다)
     - 결정이 바뀌어 폐기 (예: 취소 대사 `NOT_FOUND_PAYMENT` "보류" 검증 → 지금은 `CANCEL_REVIEW`)
     - 5-1로 사라짐 (결제 원자적 구현, 낙관적 락 구현 대상)
@@ -30,7 +30,7 @@
   - **학습 포인트:** 리팩터링 전에 테스트를 먼저 채우는 이유는 무엇인가? 리뷰 지적이 시간이 지나 낡는 것(결정 변경, 코드 제거)은 어떻게 걸러내나?
 
 - [x] **5-3. 다중 상품 주문·결제**
-  - **시작 전에 정할 것** → **모두 정함 (2026-11-30).** 내용은 `intent.md` 2·4·5·6·7절, 논의 과정은 `docs/multi-item-order-discussion.md`
+  - **시작 전에 정할 것** → **모두 정함 (2026-11-30).** 내용은 `intent.md` 2·4·5·6절과 `decisions.md`, 논의 과정은 `docs/multi-item-order-discussion.md`
     - [x] 범위 변경: 여러 상품 허용 (최대 20개, 같은 상품 중복 불가). `intent.md` 2·6절 갱신 완료
     - [x] 주문 모델: `order_item(id, order_id, product_id, quantity, unit_price, cancel_status)` 신설. Flyway로 기존 데이터 이관 후 `orders.product_id`·`quantity` 삭제
     - [x] 부분 취소: 5-3에서는 구현하지 않음(이후 반드시 구현). 대신 항목 `cancel_status`(`NOT_CANCELED`/`CANCELED`)는 지금 만든다
@@ -41,7 +41,7 @@
   - **주문 생성 품절 목록 응답** (사용자 결정으로 5-3에 포함): `ErrorResponse`에 `stockShortages`(비면 응답에서 생략) 추가. 항목: `productId`, `requestedQuantity`, `availableStock`, `reason`(`OUT_OF_STOCK`/`NOT_ON_SALE`). 없는 상품 id는 404 `PRODUCT_NOT_FOUND`
   - **데드락 재현 테스트** (학습용, 사용자 결정으로 포함): 두 트랜잭션이 상품 A→B / B→A 순서로 잠가 MySQL이 데드락을 감지하고 한쪽을 롤백(에러 1213)하는 것을 확인한다. 본 구현 코드는 쓰지 않는다
   - **개발 순서**
-    1. [x] 문서: `intent.md` 2·3·4·5·6·7절, 이 파일
+    1. [x] 문서: `intent.md` 2·3·4·5·6절, `decisions.md`, 이 파일
     2. [x] Flyway `V14`: `order_item` 생성(FK, `uk_order_item_order_product`, `quantity > 0`, `unit_price > 0`, `cancel_status` CHECK) → 이관(단가 = `total_price / quantity`, 주문이 `CANCELED`면 항목 `CANCELED`, 아니면 `NOT_CANCELED`) → `orders.product_id`·`quantity`와 FK·인덱스·CHECK 삭제
     3. [x] 도메인: `OrderItem`, `OrderItemCancelStatus`. `Order.create`는 모든 항목을 검사해 부족한 상품을 모은 뒤 한 번에 거절. 주문 `→ CANCELED` 전이(`markCanceled`, `confirmCanceledByReconciliation`)가 전 항목 `cancel_status`도 바꿈
     4. [x] 주문 생성 API: `CreateOrderRequest.items`(`@NotEmpty`, `@Size(max = 20)`, 항목 `@Valid`), 상품은 `findAllById` 한 번(반복문 안 쿼리 금지), `OrderResponse`에 항목 목록, 예외 핸들러에 품절 목록 매핑
@@ -124,14 +124,14 @@
     - [x] 5. 웹훅 API: `secret` 비교(NULL이면 건너뜀) 후 `check_requested_at`만 기록, 200. 불일치 응답 코드는 이 단계에서 제안 → 컨트롤러 테스트
       - 완료 (2026-12-12): `POST /api/webhooks/toss/deposit-callback`(`TossWebhookController`, `VirtualAccountWebhookService`). ① `secret` 불일치는 200 + `log.warn`, 찍지 않음 ② 대상 없음(없는 주문·카드·계좌 발급 전)도 200 + `log.warn` ③ 주문 상태·본문 `status`를 보지 않고 찍기만 함 ④ 더티 체킹 대신 `check_requested_at` 한 컬럼 UPDATE(`markCheckRequested`). 행 전체 UPDATE면 대사가 커밋한 `deposit_seen_at`을 NULL로 덮어씀을 테스트로 확인(더티 체킹으로 바꾸면 실패). 주문 락 없음. 형식 오류(`orderId` 없음)만 400. `TossWebhookControllerTest` 7개
     - [x] 6. 입금 대사 회차: 세 번째 회차, 대상 조회(인덱스), 확정 대기 5분, 기한 만료 `FAILED` + 재고 복구 → 대사 테스트
-      - 완료 (2026-12-14): `PaymentReconciliationFacade.reconcileDeposits`(승인 → 취소 → 입금, 같은 `runRound`), 수동 API `POST /api/admin/reconciliations/deposits`. 대상 범위 A: 웹훅 확인 요청이 있으면 `PAID`·`FAILED` 주문도 조회하고 상태는 바꾸지 않고 어긋나면 `log.error`만(intent 5절, 7절). 계좌 행은 한 컬럼 UPDATE(`markDepositSeen`, `clearDepositSeen`, `clearCheckRequested`는 읽은 값과 같을 때만). 대상 쿼리는 UNION 두 갈래, V16 `(check_requested_at)` 인덱스, `due_date` 인덱스는 걸지 않음(EXPLAIN: 첫 갈래 새 인덱스 range 4행, 둘째 갈래 `(status, updated_at)` ref 1,000행, 지난 `PAID`·`FAILED` 18,000행은 읽지 않음). 설정 `deposit-confirm-wait: 5m`, `deposit-expiration-grace: 10m`. `DepositReconciliationTest` 17개(F2는 조건부 지우기를 빼면 실패함을 확인). 결제·주문 패키지 402개 통과
+      - 완료 (2026-12-14): `PaymentReconciliationFacade.reconcileDeposits`(승인 → 취소 → 입금, 같은 `runRound`), 수동 API `POST /api/admin/reconciliations/deposits`. 대상 범위 A: 웹훅 확인 요청이 있으면 `PAID`·`FAILED` 주문도 조회하고 상태는 바꾸지 않고 어긋나면 `log.error`만(virtual-account.md, decisions.md). 계좌 행은 한 컬럼 UPDATE(`markDepositSeen`, `clearDepositSeen`, `clearCheckRequested`는 읽은 값과 같을 때만). 대상 쿼리는 UNION 두 갈래, V16 `(check_requested_at)` 인덱스, `due_date` 인덱스는 걸지 않음(EXPLAIN: 첫 갈래 새 인덱스 range 4행, 둘째 갈래 `(status, updated_at)` ref 1,000행, 지난 `PAID`·`FAILED` 18,000행은 읽지 않음). 설정 `deposit-confirm-wait: 5m`, `deposit-expiration-grace: 10m`. `DepositReconciliationTest` 17개(F2는 조건부 지우기를 빼면 실패함을 확인). 결제·주문 패키지 402개 통과
     - [x] 7. 입금 전 취소: `WAITING_FOR_DEPOSIT → CANCELING`, 입금 확인 중 409, 거절·대사 시 Payment 상태로 복귀, 성공 시 Payment `WAITING_FOR_DEPOSIT → CANCELED` → 취소 테스트
-      - 완료 (2026-12-14): `Order.startCanceling`이 `WAITING_FOR_DEPOSIT`도 받음, `revertToWaitingForDeposit`·`confirmCancelNotAppliedBeforeDepositByReconciliation` 추가, `Payment.cancel`이 `WAITING_FOR_DEPOSIT`도 받음, 돌아갈 곳은 `Payment.returnsToWaitingForDepositWhenCancelFails`로 정함(거절·연결 실패·취소 대사 모두). 입금 확인 중(`check_requested_at` 또는 `deposit_seen_at`)이면 새 키는 409 `DEPOSIT_CHECK_IN_PROGRESS`(`PAYMENT_015`), 기록 없음, 같은 키 재전송은 저장된 결과가 먼저. 계좌 행은 락 없이 읽음(검사 직후 웹훅은 놓칠 수 있음, 7절). 취소 대사가 조회 `WAITING_FOR_DEPOSIT`을 "취소 안 됨"으로 처리(전에는 `log.error`로 빠져 `CANCEL_UNKNOWN`에 머묾). 취소 중 입금(조회 `DONE`, Payment `WAITING_FOR_DEPOSIT`)은 `WAITING_FOR_DEPOSIT`으로 돌려 입금 대사에 넘김. `PaymentCancelTest` 8개·`PaymentReconciliationTest` DC1~DC4·엔티티 테스트 추가. 결제·주문 패키지 420개 통과
+      - 완료 (2026-12-14): `Order.startCanceling`이 `WAITING_FOR_DEPOSIT`도 받음, `revertToWaitingForDeposit`·`confirmCancelNotAppliedBeforeDepositByReconciliation` 추가, `Payment.cancel`이 `WAITING_FOR_DEPOSIT`도 받음, 돌아갈 곳은 `Payment.returnsToWaitingForDepositWhenCancelFails`로 정함(거절·연결 실패·취소 대사 모두). 입금 확인 중(`check_requested_at` 또는 `deposit_seen_at`)이면 새 키는 409 `DEPOSIT_CHECK_IN_PROGRESS`(`PAYMENT_015`), 기록 없음, 같은 키 재전송은 저장된 결과가 먼저. 계좌 행은 락 없이 읽음(검사 직후 웹훅은 놓칠 수 있음, decisions.md). 취소 대사가 조회 `WAITING_FOR_DEPOSIT`을 "취소 안 됨"으로 처리(전에는 `log.error`로 빠져 `CANCEL_UNKNOWN`에 머묾). 취소 중 입금(조회 `DONE`, Payment `WAITING_FOR_DEPOSIT`)은 `WAITING_FOR_DEPOSIT`으로 돌려 입금 대사에 넘김. `PaymentCancelTest` 8개·`PaymentReconciliationTest` DC1~DC4·엔티티 테스트 추가. 결제·주문 패키지 420개 통과
     - [x] 8. 입금 후 취소: 환불 계좌(가상계좌 + `PAID`일 때 필수), 토스에 넘기기만 → 취소 테스트
       - 완료 (2026-12-14): `CancelPaymentRequest.refundReceiveAccount`(선택, `@Valid`), 도메인 값 `RefundReceiveAccount`(저장 안 함, `toString` 가림), `Payment.requiresRefundAccountToCancel`(가상계좌 + `APPROVED`). ① 필요한데 없으면 400 `REFUND_ACCOUNT_REQUIRED`(`PAYMENT_016`), 토스 호출·시도 기록 없음, 주문 락 뒤 검사 ② 필요 없는 취소(카드, 입금 전)에 온 계좌는 토스에 보내지 않음. `PaymentClient.cancel`에 환불 계좌 인자 추가(3인자는 null로 위임, 보상 취소는 그대로), 토스 본문 `refundReceiveAccount.{bank, accountNumber, holderName}`(null이면 필드 생략). 결과 모름 재시도도 같은 계좌를 보냄. `PaymentCancelTest` 5개·컨트롤러·토스 클라이언트·엔티티 테스트 추가. 결제·주문 패키지 436개 통과
     - [x] 9. 완료 조건: 발급 → 웹훅 → `PAID`, 기한 만료, 웹훅 재전송, 웹훅 유실 후 대사 확정 시나리오 테스트. 실제 토스는 수동 E2E 기록 전부 정한 뒤 `intent.md`에 반영하고 구현한다. 토스 문서로 확인한 사실은 같은 문서 부록에 있다
       - 자동 시나리오 완료 (2026-12-14): `VirtualAccountScenarioTest` V1(발급 → 웹훅 → `PAID`), V2(기한 만료), V3(웹훅 재전송, `PAID` 뒤 재전송 포함), V4(웹훅 유실 후 기한 만료 판정 조회로 확정) 4개 통과. 승인은 가짜 PG, 웹훅은 MockMvc로 실제 API, 시간 경과는 계좌 행 시각 컬럼 이동. **남은 것: 실제 토스 수동 E2E 기록** (체크는 E2E 기록 후). 절차와 기록: `docs/toss-manual-e2e-virtual-account.md`(카드 E2E 문서와 분리). 시작 전 준비: P1 결제창 해결(2026-12-14), P2 터널·웹훅 등록은 절차 정리, 실행은 사용자(ngrok 미설치), P3 테스트 입금은 개발자센터 테스트 거래내역의 "입금처리・취소" 버튼(토스 문서 확인, 2026-12-14), P4 `validHours` 최대 2160·기본 168 확인, 최소값은 VE4-1에서 확인. **다음: 사용자가 P2(ngrok + 웹훅 등록) → VE1부터 실행**
-      - 수동 E2E 완료 (2026-12-15): VE1(발급 → 입금 → 웹훅 → 확정 대기 5분 → 우리 주문 `PAID`), VE2(입금 전 취소), VE3(입금 후 취소, 환불 계좌), VE4(`validHours=1` 기한 만료 → 우리 주문 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`) 모두 기대대로. Q1 기한 뒤 입금 막힘, Q2 환불 계좌 없는 취소는 토스 400 `INVALID_REFUND_ACCOUNT_NUMBER`, Q3 입금 후 취소 즉시 토스 결제 `CANCELED`, Q4 조회에 `virtualAccount` 있음, Q5 우리 취소에도 웹훅 옴. `intent.md` 5절 반영, 취소 건 웹훅 표시가 쌓이는 문제는 decisions.md "취소된 주문의 웹훅 표시"(A, 첫 대응 D). 기록: `docs/toss-manual-e2e-virtual-account.md`
+      - 수동 E2E 완료 (2026-12-15): VE1(발급 → 입금 → 웹훅 → 확정 대기 5분 → 우리 주문 `PAID`), VE2(입금 전 취소), VE3(입금 후 취소, 환불 계좌), VE4(`validHours=1` 기한 만료 → 우리 주문 `FAILED` + `VIRTUAL_ACCOUNT_EXPIRED`) 모두 기대대로. Q1 기한 뒤 입금 막힘, Q2 환불 계좌 없는 취소는 토스 400 `INVALID_REFUND_ACCOUNT_NUMBER`, Q3 입금 후 취소 즉시 토스 결제 `CANCELED`, Q4 조회에 `virtualAccount` 있음, Q5 우리 취소에도 웹훅 옴. `virtual-account.md` 반영, 취소 건 웹훅 표시가 쌓이는 문제는 decisions.md "취소된 주문의 웹훅 표시"(A, 첫 대응 D). 기록: `docs/toss-manual-e2e-virtual-account.md`
   - 토스 가상계좌 발급 응답과 입금 완료 웹훅을 공식 문서로 확인한다. 기억에 의존하지 않는다.
   - 웹훅 수신 API: 웹훅 진위 확인, 같은 웹훅 재전송 멱등 처리, 웹훅 유실 대비(대사 조회로 확정)
   - 대사 구현 세부 ④(`WAITING_FOR_DEPOSIT`이 오면 `log.error`만)를 새 흐름에 맞게 바꾼다.

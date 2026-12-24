@@ -44,7 +44,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
- * phase-05 5-4 6단계 입금 대사(세 번째 회차) 테스트. (intent 5절 "입금 대사")
+ * phase-05 5-4 6단계 입금 대사(세 번째 회차) 테스트. (virtual-account.md "입금 대사")
  * <p>
  * 조건: 상품 가격 10,000원, 재고 5, 주문 수량 2 (서버 금액 20,000원, 가상계좌 발급 후 재고 3). 가짜 PG.
  * 입금 대기 주문은 실제 승인 흐름(가짜 PG 계좌 발급)으로 만들고, 시간 경과는 계좌 행의 시각 컬럼을 옮겨 만든다.

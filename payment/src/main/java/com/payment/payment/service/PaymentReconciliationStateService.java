@@ -33,7 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 대사에서 DB를 건드리는 짧은 트랜잭션들. PG 조회는 여기에 넣지 않고 {@code PaymentReconciliationFacade}가 메서드 사이에서 한다.
  * <p>
- * <b>비관적 락으로 통일한다.</b> (intent 8절 "대사·만료의 상태 전이 방식") 대상 id는 락 없이 고르고,
+ * <b>비관적 락으로 통일한다.</b> (decisions.md "대사·만료의 상태 전이 방식") 대상 id는 락 없이 고르고,
  * 확정할 때 주문마다 {@code FOR UPDATE} → 현재 상태 재확인 → 도메인 메서드로 전이한다.
  * 고른 뒤 다른 경로(다른 대사 회차 등)가 먼저 확정했으면 상태가 달라져 있으므로 건너뛴다({@code false}). 그래서 한 번만 반영된다.
  * <p>

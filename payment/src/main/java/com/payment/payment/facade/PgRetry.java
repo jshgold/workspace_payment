@@ -9,7 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * PG 호출이 결과 모름({@link PaymentTimeoutException}: 읽기 타임아웃, 5xx, 처리 중 응답)이면 잠깐 기다린 뒤 <b>같은 PG 멱등키로 1번</b>
- * 다시 묻는다. (phase-04 4-5, intent 8절 "PG 호출 재시도")
+ * 다시 묻는다. (phase-04 4-5, decisions.md "PG 호출 재시도")
  * <ul>
  *   <li>같은 키라서 PG는 다시 처리하지 않고 첫 응답을 돌려준다. 응답만 유실된 경우 그 자리에서 결과가 확정된다.</li>
  *   <li>거절과 연결 실패·키 오류는 결과가 확정된 것이라 다시 묻지 않는다.</li>

@@ -10,7 +10,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 /**
- * 주문 만료 설정. (phase-04 4-4, {@code intent.md} 8절) <b>운영 근거 없는 초기값이다.</b>
+ * 주문 만료 설정. (phase-04 4-4, {@code decisions.md} "만료·대사 기준 시간 N") <b>운영 근거 없는 초기값이다.</b>
  *
  * @param threshold        주문 생성 후 이만큼 지난 PENDING이 대상. 토스 결제 유효 30분을 위젯 표시부터로 본다
  * @param interval         회차 사이 간격. 뒷정리라 늦어도 손해가 거의 없다

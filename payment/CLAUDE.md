@@ -12,7 +12,8 @@
 - **Stack:** Java 21, Spring Boot 4.x, Spring Data JPA, QueryDSL, Gradle
 - **DB:** MySQL 8.0 (`docker-compose.yml`로 실행), 스키마는 Flyway로 관리, `ddl-auto: validate`
 - **Redis:** phase-02의 분산 락 단계부터 추가 (Redisson)
-- **Test:** 통합·동시성 테스트는 Testcontainers (MySQL, Redis)
+- **Kafka:** 3.9 (KRaft, 브로커 1개, `docker-compose.yml`로 실행), phase-06 6-2부터 추가 (`spring-kafka`)
+- **Test:** 통합·동시성 테스트는 Testcontainers (MySQL, Redis, Kafka)
 - **Base Package:** `com.payment` <!-- 실제 패키지로 바꿀 것 -->
 
 ## 2. 진행 방식 (학습 모드)
