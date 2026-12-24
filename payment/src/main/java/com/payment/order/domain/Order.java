@@ -217,7 +217,7 @@ public class Order {
 
     /**
      * PG 취소 호출 전에 주문을 선점한다. {@code PAID → CANCELING}, {@code WAITING_FOR_DEPOSIT → CANCELING}(입금 전 취소, 5-4).
-     * 무산되면 어디로 돌아갈지는 주문이 기억하지 않고 Payment 상태로 정한다. (intent 5절)
+     * 무산되면 어디로 돌아갈지는 주문이 기억하지 않고 Payment 상태로 정한다. (state-transitions.md 1절)
      */
     public void startCanceling() {
         if (this.status != OrderStatus.PAID && this.status != OrderStatus.WAITING_FOR_DEPOSIT) {
@@ -337,7 +337,7 @@ public class Order {
 
     /**
      * 주문 {@code → CANCELED}와 전 항목 {@code NOT_CANCELED → CANCELED}를 함께 바꾼다.
-     * 부분 취소가 없는 동안 "주문이 CANCELED면 모든 항목이 CANCELED"가 이것으로 성립한다. (intent.md 5절)
+     * 부분 취소가 없는 동안 "주문이 CANCELED면 모든 항목이 CANCELED"가 이것으로 성립한다. (state-transitions.md 4절)
      */
     private void cancelAllItems() {
         this.status = OrderStatus.CANCELED;

@@ -44,8 +44,8 @@
        - PG가 승인을 거절 → 주문이 `FAILED`로 끝나 같은 주문으로 재결제할 수 없어야 한다 (현재: `PENDING`으로 복구)
        - PG 응답 타임아웃 → Payment row가 `paymentKey`, 금액과 함께 남아야 한다 (현재: row 없음)
        - PG 응답 타임아웃 → 주문이 `PAYMENT_UNKNOWN`이어야 한다 (현재: `PAYING`)
-    4. ~~구현 계획(상태 전이표, V9 마이그레이션, 변경 클래스/테스트 목록)을 보고하고 확인받는다.~~ — 완료 (2026-11-20, 결정은 `intent.md` 8절)
-  - **진행 상황 (2026-11-20):** 구현 완료, 재현 테스트 8개 통과, 전체 테스트 269개 통과, k6 재측정 완료(`payment-transaction-granularity.md` 2-9: 부하 중 개선 없음, 단건만 개선). ~~남은 것: "같은 키 + 다른 금액" 거절 여부 결정~~ → 거절로 결정·구현 (2026-11-20, `PaymentReplayer`, `keyReusedWithDifferentAmountIsRejected`, 결제 패키지 테스트 117개 통과, 결정은 `intent.md` 8절).
+    4. ~~구현 계획(상태 전이표, V9 마이그레이션, 변경 클래스/테스트 목록)을 보고하고 확인받는다.~~ — 완료 (2026-11-20, 결정은 `decisions.md`)
+  - **진행 상황 (2026-11-20):** 구현 완료, 재현 테스트 8개 통과, 전체 테스트 269개 통과, k6 재측정 완료(`payment-transaction-granularity.md` 2-9: 부하 중 개선 없음, 단건만 개선). ~~남은 것: "같은 키 + 다른 금액" 거절 여부 결정~~ → 거절로 결정·구현 (2026-11-20, `PaymentReplayer`, `keyReusedWithDifferentAmountIsRejected`, 결제 패키지 테스트 117개 통과, 결정은 `decisions.md`).
   - **계획 때 정할 것 (지금 코드와 새 설계 사이에서 비어 있는 부분):**
     - **PG 호출 전 거절의 처리:** 재고 부족, 요청 금액 불일치는 `startPaying` 트랜잭션이 롤백되어 주문은 `PENDING`, 멱등키·Payment는 남지 않는다. 지금은 멱등키에 `FAILED`를 기록해 같은 키 재요청이 같은 실패를 받는다. 새 구조에서는 같은 키 재요청이 다시 판정된다. 이대로 둘지 정한다.
     - **보상 취소가 실패한 경우:** 지금은 `PAYING`에 재고를 쥔 채로 남는다. 승인은 됐지만 반영도 취소도 안 된 상태이므로 `PAYMENT_UNKNOWN`(대사 대상)으로 보낼지 정한다.
@@ -73,7 +73,7 @@
     - PG 응답 타임아웃 시 주문은 `PAYMENT_UNKNOWN`, Payment는 `UNKNOWN`이 되고, 같은 주문으로 재결제가 막힌다.
     - 같은 주문에 동시 승인 요청 10건 → PG 호출 1번, 성공 1건 (phase-03 3-4 회귀)
     - 기존 락 전략 결제 흐름·승인 테스트가 회귀 통과한다. (전체 테스트가 필요하면 TEST_AND_CI에 따라 먼저 묻는다)
-    - `intent.md` 8절 결정 기록이 갱신되어 있다.
+    - `decisions.md` 결정 기록이 갱신되어 있다.
     - (트러블슈팅 개선 B) 같은 k6 조건(단건, 200건, 1000건, 경합 100건)으로 재측정해 `payment-transaction-granularity.md` 7번 "개선 B 후" 칸을 채운다. 기준선은 2-8.
   - **학습 포인트:** 왜 Payment를 "승인 결과"로 모델링하면 결과를 모르는 상태를 표현할 수 없나? 락/상태 선점이 있는데도 멱등키가 필요한 이유는 무엇인가? (이중 처리 방어 vs replay)
 
@@ -83,7 +83,7 @@
   - **취소에도 멱등키를 적용할지 정한다.** 승인과 같은 replay 문제(응답 유실 시 취소 여부를 모름)가 있으므로, 적용하지 않는다면 그 이유를 결정 기록에 남긴다. 적용한다면 승인과 같은 구조(취소 시도 기록 → PG → 반영)를 따른다.
   - 취소 결과도 성공 / 명확한 거절 / 결과 모름으로 분류한다. 결과 모름이면 `CANCEL_UNKNOWN`으로 전이하고 대사로 확정한다.
   - **완료 조건:** 승인 후 취소하면 PG 쪽 상태도 취소로 바뀌고, 우리 Order는 `CANCELED`, Payment는 `CANCELED`, 재고가 복구된다. 취소 타임아웃 시 `CANCEL_UNKNOWN`이 된다.
-  - **진행 상황 (2026-11-25):** 구현 완료. 결정은 `intent.md` 8절(이미 취소됨 = 성공, 취소 멱등키 적용, `payment_cancel` 시도 기록). 재현 테스트 4개 실패 → 통과(`docs/evidence/before-cancel-redesign.md`), 취소 대상 테스트 89개, 결제·주문 패키지 202개, 상품 락 전략 110개 통과. 가짜 PG로 서버를 띄워 HTTP로 승인 → 취소 → 같은 키 재전송(200 같은 결과) → 같은 키 + 다른 사유(422) → 새 키(409 `ORDER_003`) → 헤더 없음(400)을 확인했고, 재고 5 → 3 → 5, PG 취소 1회였다.
+  - **진행 상황 (2026-11-25):** 구현 완료. 결정은 `decisions.md`(이미 취소됨 = 성공, 취소 멱등키 적용, `payment_cancel` 시도 기록). 재현 테스트 4개 실패 → 통과(`docs/evidence/before-cancel-redesign.md`), 취소 대상 테스트 89개, 결제·주문 패키지 202개, 상품 락 전략 110개 통과. 가짜 PG로 서버를 띄워 HTTP로 승인 → 취소 → 같은 키 재전송(200 같은 결과) → 같은 키 + 다른 사유(422) → 새 키(409 `ORDER_003`) → 헤더 없음(400)을 확인했고, 재고 5 → 3 → 5, PG 취소 1회였다.
   - **실제 토스 확인은 4-6 수동 E2E로 미룬다.** (PG 쪽 상태가 취소로 바뀌는지, 취소 응답 형식이 문서와 같은지)
   - **학습 포인트:** 취소 요청이 타임아웃 났을 때 PG에서는 취소됐을 수도 있다. 이때 우리 상태는 어떻게 두어야 하나?
 
@@ -104,14 +104,14 @@
     - `PAYMENT_UNKNOWN`과 오래된 `PAYING` 주문이 PG가 승인한 건이면 `PAID`로, 승인되지 않은 건이면 `FAILED`로 종료된다.
     - 대사와 일반 승인 요청(또는 늦게 도착한 응답 반영)이 동시에 들어와도 한 번만 반영된다.
     - 만료와 결제 시작이 동시에 일어나도 한쪽만 반영된다.
-  - **진행 상황 (2026-11-25):** 설계 논의 완료, 코드 변경 없음. 결정은 `intent.md` 8절, 논의 경위는 `docs/payment-reconciliation-discussion.md`. 인덱스 `(status, updated_at)`는 측정으로 결정(`docs/evidence/index-explain-reconciliation.md`, 측정 코드 `OrderReconciliationIndexExplainTest`). ~~재현 테스트 작성 → 실패 확인~~ — 완료 (16개 모두 실패, `docs/evidence/before-reconciliation.md`, 계획은 논의 기록 R절). ~~구현 → 회귀 확인~~ — 완료 (2026-11-26, 재현 16개 통과, 결제·주문 240개, 전체 약 300개 통과(사용자 실행). 구현 세부는 `intent.md` 8절 "대사 구현 세부", 확인 필요). **다음 할 일:** ~~① 가짜 PG 지연 가정 회차 처리량 측정~~ — 완료 (2026-11-26, T0 300건/729ms, T1·T2 251건, T3 97건, 모두 예상과 일치. `docs/evidence/reconciliation-throughput.md`, 측정 코드 `ReconciliationThroughputMeasurementTest`) ② `intent.md` 8절 "대사 구현 세부" 6가지 사용자 확인. 둘 다 끝나면 4-4 체크.
-  - **추가 (2026-11-26):** 빠진 대사 경우 테스트 R9~R12, C5 추가(통과). 승인 후 DB 반영 실패는 보상 취소하지 않고 결과 모름 → 대사가 `PAID`로 확정하도록 변경(`intent.md` 8절 "승인 후 DB 반영 실패", `PaymentFacadeTest` 실패 확인 후 수정, R13 추가, 결제 패키지 217개 통과). 조회 응답 분류 변경(일반 404 등 그 밖의 4xx는 조회 거절: 건너뛰고 연속 실패에 세지 않음, R14·C6). 취소 대사 `NOT_FOUND_PAYMENT` → 새 주문 상태 `CANCEL_REVIEW`(V12, 수동 API로 `CANCEL_UNKNOWN` 되돌림, C4 변경·C7~C9). 빠져 있던 인덱스 V11 추가. 측정 테스트는 `./gradlew measurementTest`로 분리. 주문·결제 패키지 257개 통과. 구현 세부 ①②④⑤ 사용자 확정, ③⑥은 생기지 않는 경우라 그대로(R15·C10로 ①② 같은 키 재요청 응답 확인). **4-4 완료 (2026-11-26).**
+  - **진행 상황 (2026-11-25):** 설계 논의 완료, 코드 변경 없음. 결정은 `decisions.md`, 논의 경위는 `docs/payment-reconciliation-discussion.md`. 인덱스 `(status, updated_at)`는 측정으로 결정(`docs/evidence/index-explain-reconciliation.md`, 측정 코드 `OrderReconciliationIndexExplainTest`). ~~재현 테스트 작성 → 실패 확인~~ — 완료 (16개 모두 실패, `docs/evidence/before-reconciliation.md`, 계획은 논의 기록 R절). ~~구현 → 회귀 확인~~ — 완료 (2026-11-26, 재현 16개 통과, 결제·주문 240개, 전체 약 300개 통과(사용자 실행). 구현 세부는 `decisions.md` "대사 구현 세부", 확인 필요). **다음 할 일:** ~~① 가짜 PG 지연 가정 회차 처리량 측정~~ — 완료 (2026-11-26, T0 300건/729ms, T1·T2 251건, T3 97건, 모두 예상과 일치. `docs/evidence/reconciliation-throughput.md`, 측정 코드 `ReconciliationThroughputMeasurementTest`) ② `decisions.md` "대사 구현 세부" 6가지 사용자 확인. 둘 다 끝나면 4-4 체크.
+  - **추가 (2026-11-26):** 빠진 대사 경우 테스트 R9~R12, C5 추가(통과). 승인 후 DB 반영 실패는 보상 취소하지 않고 결과 모름 → 대사가 `PAID`로 확정하도록 변경(`decisions.md` "승인 후 DB 반영 실패", `PaymentFacadeTest` 실패 확인 후 수정, R13 추가, 결제 패키지 217개 통과). 조회 응답 분류 변경(일반 404 등 그 밖의 4xx는 조회 거절: 건너뛰고 연속 실패에 세지 않음, R14·C6). 취소 대사 `NOT_FOUND_PAYMENT` → 새 주문 상태 `CANCEL_REVIEW`(V12, 수동 API로 `CANCEL_UNKNOWN` 되돌림, C4 변경·C7~C9). 빠져 있던 인덱스 V11 추가. 측정 테스트는 `./gradlew measurementTest`로 분리. 주문·결제 패키지 257개 통과. 구현 세부 ①②④⑤ 사용자 확정, ③⑥은 생기지 않는 경우라 그대로(R15·C10로 ①② 같은 키 재요청 응답 확인). **4-4 완료 (2026-11-26).**
   - **학습 포인트:** phase-03 마무리 질문("PG 승인은 됐는데 서버가 죽었다")의 답. 대사 작업은 어떤 락/상태 전이로 중복 반영을 막나?
 
 - [x] **4-5. PG 호출 멱등성**
   - PG가 지원하는 멱등 키 헤더에 우리 주문 기준 값을 전달해, 재시도해도 PG에서 이중 승인/이중 취소되지 않게 한다.
   - **완료 조건:** 같은 주문의 승인 요청을 재시도해도 PG 승인이 한 번만 일어난다는 것을 확인한다.
-  - **진행 상황 (2026-11-26):** 설계 확정, 코드 변경 없음. 결정은 `intent.md` 8절("PG 호출 재시도", "PG 멱등키 값"), 논의 경위는 `docs/payment-pg-idempotency-discussion.md`. ~~다음 할 일: 구현 → 검증~~ — 완료 (2026-11-26). `Idempotency-Key` 헤더를 승인·취소에만 붙임, 결과 모름이면 같은 PG 키로 1번 재시도(`PgRetry`, `app.pg.retry-delay` 200ms), 가짜 PG가 키별 첫 응답을 저장·반환. `PgIdempotencyKeyTest`(응답 유실 → 재시도 → 호출 2번·승인 1번·`PAID`, 취소도 같음, 거절 뒤 2차 취소는 새 키) 포함 결제·주문 패키지 272개 통과. 실제 토스의 replay 동작(5xx 저장 여부 포함)은 4-6 수동 E2E에서 확인.
+  - **진행 상황 (2026-11-26):** 설계 확정, 코드 변경 없음. 결정은 `decisions.md`("PG 호출 재시도", "PG 멱등키 값"), 논의 경위는 `docs/payment-pg-idempotency-discussion.md`. ~~다음 할 일: 구현 → 검증~~ — 완료 (2026-11-26). `Idempotency-Key` 헤더를 승인·취소에만 붙임, 결과 모름이면 같은 PG 키로 1번 재시도(`PgRetry`, `app.pg.retry-delay` 200ms), 가짜 PG가 키별 첫 응답을 저장·반환. `PgIdempotencyKeyTest`(응답 유실 → 재시도 → 호출 2번·승인 1번·`PAID`, 취소도 같음, 거절 뒤 2차 취소는 새 키) 포함 결제·주문 패키지 272개 통과. 실제 토스의 replay 동작(5xx 저장 여부 포함)은 4-6 수동 E2E에서 확인.
   - **학습 포인트:** 우리 쪽 `Idempotency-Key`(client → 서버)와 PG 쪽 멱등 키(서버 → PG)는 무엇이 다르고, 각각 어떤 중복을 막나?
 
 - [x] **4-6. 테스트 전략과 수동 E2E**

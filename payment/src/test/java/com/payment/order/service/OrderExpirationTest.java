@@ -30,7 +30,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * phase-04 4-4 주문 만료의 재현 테스트. <b>구현 후의 올바른 동작</b>을 기대한다.
- * 조건: 상품 가격 10,000원, 재고 5, 주문 수량 2. 만료 기준 30분(intent 8절). 시간 경과는 생성·수정 시각을 과거로 옮겨 만든다.
+ * 조건: 상품 가격 10,000원, 재고 5, 주문 수량 2. 만료 기준 30분(decisions.md). 시간 경과는 생성·수정 시각을 과거로 옮겨 만든다.
  */
 class OrderExpirationTest extends IntegrationTestSupport {
 

@@ -33,7 +33,7 @@ import org.springframework.stereotype.Service;
  * 3. 주문마다 짧은 트랜잭션                      FOR UPDATE → 현재 상태 재확인 → 도메인 메서드로 전이
  * </pre>
  * <b>대사는 조회만 한다.</b> 승인 요청은 다시 보내지 않는다. 고객이 동의한 그 순간의 결제만 유효하기 때문이다.
- * PG에 쓰기를 보내는 경우는 돈을 돌려주는 방향(금액이 다른 승인의 재취소)뿐이다. (intent 8절 "대사의 역할")
+ * PG에 쓰기를 보내는 경우는 돈을 돌려주는 방향(금액이 다른 승인의 재취소)뿐이다. (decisions.md "대사의 역할")
  * <p>
  * 운영 장치: 묶음 반복, 회차 시간 상한, PG 연속 실패 시 회차 중단, PG 호출 속도 제한, 회차 로그. (값은 {@link ReconciliationProperties})
  */
@@ -64,7 +64,7 @@ public class PaymentReconciliationFacade {
     }
 
     /**
-     * 입금 대사. 승인 → 취소 다음 세 번째 회차다. (phase-05 5-4 6단계, intent 5절 "입금 대사")
+     * 입금 대사. 승인 → 취소 다음 세 번째 회차다. (phase-05 5-4 6단계, virtual-account.md "입금 대사")
      * 대상: 웹훅 확인 요청이 있는 {@code WAITING_FOR_DEPOSIT}·{@code PAID}·{@code FAILED} 주문,
      * 입금을 본 지 확정 대기 시간이 지난 입금 대기 주문, 입금을 못 봤고 기한 + 여유 시간이 지난 입금 대기 주문.
      * 시각 기준은 회차 시작에 한 번 정한다.
@@ -81,7 +81,7 @@ public class PaymentReconciliationFacade {
     // ---- 승인 대사: 건 하나 ----
 
     /**
-     * 분류는 intent 8절 "승인 대사 분류"를 따른다.
+     * 분류는 decisions.md "승인 대사 분류"를 따른다.
      * <pre>
      * DONE + 금액 = 서버 금액              → PAID (재고 그대로)
      * DONE + 금액 ≠ 서버 금액              → 다시 취소 → 성공하면 FAILED(PAYMENT_AMOUNT_MISMATCH) + 재고 복구
@@ -236,7 +236,7 @@ public class PaymentReconciliationFacade {
      *   CANCELED, 만료 판정 대상                → FAILED + VIRTUAL_ACCOUNT_EXPIRED + 재고 복구
      *   그 밖 (NOT_FOUND_PAYMENT, 금액 불일치 등) → 바꾸지 않음 + log.error
      * PAID·FAILED 주문 (웹훅 확인 요청이 있을 때만 대상)
-     *   상태를 바꾸지 않는다. PAID인데 DONE이 아니거나, FAILED인데 DONE이면 log.error (intent 5절 "알려진 한계")
+     *   상태를 바꾸지 않는다. PAID인데 DONE이 아니거나, FAILED인데 DONE이면 log.error (virtual-account.md "알려진 한계")
      * 조회 응답을 받았으면 확인 요청을 읽은 값과 같을 때만 지운다. 조회 실패·거절이면 남긴다.
      * </pre>
      */
@@ -341,7 +341,7 @@ public class PaymentReconciliationFacade {
 
     /**
      * 조회가 우리 요청을 거절했다 (일반 404, 400 등). 정상 흐름에서는 생기지 않으므로 사람이 본다.
-     * 다시 보내도 같은 응답이라 일시 실패로 세지 않는다. 세면 이런 건 몇 개가 매 회차 회차를 멈춘다. (intent 8절 대사 구현 세부 ⑤)
+     * 다시 보내도 같은 응답이라 일시 실패로 세지 않는다. 세면 이런 건 몇 개가 매 회차 회차를 멈춘다. (decisions.md 대사 구현 세부 ⑤)
      */
     private Outcome lookupRejected(String job, Long orderId, String paymentKey, PaymentLookupRejectedException e) {
         log.error("[{}] PG 조회가 요청을 거절했다. 바꾸지 않고 건너뛴다. 확인이 필요하다. orderId={}, paymentKey={}, cause={}",

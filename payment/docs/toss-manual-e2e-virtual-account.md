@@ -12,7 +12,7 @@
 | Q2 | 입금된 가상계좌를 환불 계좌 없이 취소하면 토스가 거절하는가, 거절 코드는 무엇인가 | VE3-2 | 거절하지 않으면 "입금 확인 중 검사를 지나친 입금 전 취소"의 안전망이 없다(decisions.md "입금 전 취소의 입금 확인 중 검사") | 결정 8, 7단계 | **거절한다.** 400 `INVALID_REFUND_ACCOUNT_NUMBER`("계좌 필요" 전용 코드 아님). 우리 클라이언트는 명확한 거절로 분류 |
 | Q3 | 입금 후 취소 응답이 바로 토스 결제 `CANCELED`인가 (토스 문서: 환불은 취소 요청 2일 뒤 진행) | VE3-3 | `CANCELED`가 아니면 우리 취소 결과 분류가 맞지 않는다 | 결정 10 | **바로 `CANCELED`.** 우리 취소 결과 분류 그대로 |
 | Q4 | 토스 결제 조회 응답에 `virtualAccount`(은행, 계좌번호, 입금 기한)가 오는가 | VE1-3 | 오지 않으면 승인 응답을 놓친 주문을 대사가 `WAITING_FOR_DEPOSIT`으로 바꿀 수 없다(지금은 `log.error` 후 건너뜀) | 결정 9, 4단계 | **온다.** 은행·계좌번호·기한 있음 |
-| Q5 | 우리가 가상계좌를 취소할 때도 `DEPOSIT_CALLBACK` 웹훅이 오는가 | VE2 | 온다면 취소마다 우리 계좌 행에 확인 요청이 찍힌다. 지금은 `CANCELING`·`CANCELED` 주문이 입금 대사 대상이 아니라 조회는 늘지 않고 표시만 남는다 | intent 5절 "입금 대사" | **온다.** 입금 전·후 취소 모두 `status=CANCELED`. 표시가 쌓이는 문제는 decisions.md "취소된 주문의 웹훅 표시" |
+| Q5 | 우리가 가상계좌를 취소할 때도 `DEPOSIT_CALLBACK` 웹훅이 오는가 | VE2 | 온다면 취소마다 우리 계좌 행에 확인 요청이 찍힌다. 지금은 `CANCELING`·`CANCELED` 주문이 입금 대사 대상이 아니라 조회는 늘지 않고 표시만 남는다 | virtual-account.md "입금 대사" | **온다.** 입금 전·후 취소 모두 `status=CANCELED`. 표시가 쌓이는 문제는 decisions.md "취소된 주문의 웹훅 표시" |
 
 함께 보는 것: 웹훅 본문 형식이 우리 `DepositCallbackRequest`(`orderId`, `secret`, `status`, `transactionKey`, `createdAt`)와 맞는지, `secret` 비교가 실제로 통과하는지.
 

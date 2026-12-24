@@ -78,7 +78,7 @@ public class TossPaymentClient implements PaymentClient {
     /** 결제 조회 404. PG가 그 결제를 모른다. (공식 에러 코드 문서 "결제 조회" 표) */
     private static final String NOT_FOUND_PAYMENT = "NOT_FOUND_PAYMENT";
 
-    /** 전액 환불이 이미 끝났다는 뜻의 취소 응답 코드. 실패가 아니라 성공으로 본다. (intent 8절) */
+    /** 전액 환불이 이미 끝났다는 뜻의 취소 응답 코드. 실패가 아니라 성공으로 본다. (decisions.md) */
     private static final Set<String> ALREADY_CANCELED_CODES = Set.of("ALREADY_CANCELED_PAYMENT", "ALREADY_REFUND_PAYMENT");
 
     /** 4xx지만 앞선 요청이 처리됐는지 알 수 없는 취소 응답 코드. 일시 오류, 반복 요청 차단, 멱등 요청 처리 중. */
@@ -96,7 +96,7 @@ public class TossPaymentClient implements PaymentClient {
     /**
      * 4xx지만 이미 승인됐거나 승인 중이거나 일시 오류인 코드. 거절로 확정하면 안 된다.
      * 결과 모름으로 던지면 같은 PG 멱등키로 1번 재시도하고, 그래도 모르면 대사가 확정한다.
-     * PROVIDER_ERROR(400, 일시 오류)는 intent 8절 "PG 호출 재시도" 결정에 이미 있던 코드이고,
+     * PROVIDER_ERROR(400, 일시 오류)는 decisions.md "PG 호출 재시도" 결정에 이미 있던 코드이고,
      * ALREADY_PROCESSING_REQUEST(400, 이미 처리 중)는 승인될 수 있어 실패로 닫으면 이중 결제가 될 수 있다. (2026-11-28 추가)
      */
     private static final Set<String> UNKNOWN_RESULT_CODES = Set.of(

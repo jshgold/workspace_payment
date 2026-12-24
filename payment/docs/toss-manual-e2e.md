@@ -140,7 +140,7 @@ curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID}/payments/cancel \
 
 > **값 주의 (2026-11-27 실제로 틀림)**
 > - 본문 `orderId`에는 DB id(`ORDER_ID`, 예: `14795`)가 아니라 **`ORDER_NO`(UUID)**를 넣는다. 토스는 결제창에서 받은 주문번호만 안다.
-> - 키는 E1-4 때 우리 서버에 보낸 클라이언트 키(`Idempotency-Key`)가 아니라 **`confirm-` + `ORDER_NO`(UUID)**다. 클라이언트 키는 토스로 넘기지 않는다(intent 8절 "PG 멱등키 값"). `confirm-{ORDER_ID}`도 아니다.
+> - 키는 E1-4 때 우리 서버에 보낸 클라이언트 키(`Idempotency-Key`)가 아니라 **`confirm-` + `ORDER_NO`(UUID)**다. 클라이언트 키는 토스로 넘기지 않는다(decisions.md "PG 멱등키 값"). `confirm-{ORDER_ID}`도 아니다.
 > - **실패한 요청에 쓴 키는 다시 쓰지 않는다.** 토스는 4xx 응답도 키에 저장해 두고, 같은 키로 오면 본문을 고쳐도 그 4xx를 그대로 돌려준다.
 
 ### E2-1. 같은 키 (사용자 터미널)
@@ -189,7 +189,7 @@ curl -s -i -X POST https://api.tosspayments.com/v1/payments/{PAYMENT_KEY}/cancel
   -H "Idempotency-Key: e2e-other-cancel-key" \
   -d '{"cancelReason":"E2E 취소 확인"}'
 ```
-- 기대: 4xx, `code=ALREADY_CANCELED_PAYMENT`. 우리 클라이언트는 이 코드를 **취소 성공**으로 본다(intent 8절). 응답 코드가 문서와 같은지 확인한다.
+- 기대: 4xx, `code=ALREADY_CANCELED_PAYMENT`. 우리 클라이언트는 이 코드를 **취소 성공**으로 본다(decisions.md). 응답 코드가 문서와 같은지 확인한다.
 
 ## 5. E4. 결제 조회 (E3 뒤)
 
@@ -269,7 +269,7 @@ curl -s -X POST http://localhost:8080/api/orders/{ORDER_ID_2}/payments/approve \
 **관찰**
 1. **키가 응답을 가른다.** 승인·취소 모두, 우리 서버가 쓴 키면 200 replay, 처음 보는 키나 키 없음이면 400 `ALREADY_*`. 4-5의 전제(응답 유실 뒤 같은 키 재시도로 그 자리에서 확정)가 실제 토스에서 성립한다.
 2. **토스는 4xx 응답도 키에 저장한다(추정).** 요청 2는 본문을 고쳤는데도 요청 1의 403이 그대로 왔다. 우리 서버는 거절(4xx) 뒤 같은 키로 재시도하지 않으므로 영향은 없다. 사람이 직접 보낼 때만 주의한다.
-3. **조회 응답에 속도 제한 헤더가 있다:** `x-ratelimit-max-limit-per-minute: 200`. 대사 설정 `pg-calls-per-second: 5`(분당 300)보다 작아 3으로 낮췄다(intent 8절 "대사 속도 제한 값"). 2026-11-28 실측 (같은 결제 조회만 반복, 스크립트는 8절):
+3. **조회 응답에 속도 제한 헤더가 있다:** `x-ratelimit-max-limit-per-minute: 200`. 대사 설정 `pg-calls-per-second: 5`(분당 300)보다 작아 3으로 낮췄다(decisions.md "대사 속도 제한 값"). 2026-11-28 실측 (같은 결제 조회만 반복, 스크립트는 8절):
    - 터미널 1개 순차(8-1, 요청 사이 0.2초) 250건: **127초**(= 초당 약 1.97건, 분당 약 118건). 모두 200. `remaining`은 줄긴 했지만 191 근처까지만 내려갔다.
    - 터미널 3개 동시(8-2, 합계 초당 약 6건으로 추정): 세 터미널 모두 55~56번째(00:39:53~55)에 **429**. 이때 `remaining`은 191~193이었고 `Retry-After` 헤더는 없었다.
    - 해석: 429는 실제로 온다. 세 터미널이 같은 시점에 막혔으므로 계수는 시크릿 키(또는 IP) 단위로 합산된다. 그런데 429 시점에도 `remaining`이 190대라 **헤더 값으로는 언제 막힐지 알 수 없다**(분당 200건 말고 더 짧은 구간 한도가 있거나, 헤더가 앞단 서버 한 대 기준인 것으로 추정). 헤더를 보고 스스로 속도를 맞추는 방식은 쓸 수 없다.

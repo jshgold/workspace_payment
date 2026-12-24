@@ -36,7 +36,7 @@ public interface PaymentVirtualAccountRepository extends JpaRepository<PaymentVi
     List<PaymentVirtualAccount> findAllByPaymentIdIn(Collection<Long> paymentIds);
 
     /**
-     * 입금 대사 대상 주문 id를 락 없이 고른다. (phase-05 5-4 6단계, intent 5절 "입금 대사")
+     * 입금 대사 대상 주문 id를 락 없이 고른다. (phase-05 5-4 6단계, virtual-account.md "입금 대사")
      * <ol>
      *   <li>웹훅 확인 요청이 있는 {@code WAITING_FOR_DEPOSIT}·{@code PAID}·{@code FAILED} 주문. 인덱스 {@code (check_requested_at)}(V16)로 찾는다.</li>
      *   <li>{@code WAITING_FOR_DEPOSIT} 중 입금을 본 지 확정 대기 시간이 지났거나, 입금을 못 봤고 기한 + 여유 시간이 지난 주문.

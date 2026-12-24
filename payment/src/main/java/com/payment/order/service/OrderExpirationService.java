@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
  * ({@link OrderService#expireIfPending})으로 {@code FOR UPDATE} → PENDING 재확인 → {@code Order.expire()}를 한다.
  * 주문마다 끊는 이유는 묶음 전체를 한 트랜잭션으로 잠그면 그동안 그 주문들의 결제 시작이 모두 기다리기 때문이다.
  * <p>
- * 범위 조건 UPDATE를 쓰지 않는 이유는 intent 8절 "대사·만료의 상태 전이 방식"에 있다. (갭 락, 상태 규칙 중복)
+ * 범위 조건 UPDATE를 쓰지 않는 이유는 decisions.md "대사·만료의 상태 전이 방식"에 있다. (갭 락, 상태 규칙 중복)
  */
 @Slf4j
 @Service

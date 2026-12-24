@@ -9,13 +9,13 @@
 
 **지금 상태**
 - 버전: X(`2f25076`) → A(`5e7823f`) → B(`f381e59`) → **P(`b67403e`, `main`에는 `a7a2648`로 squash merge)**. 지금 `main`이 P다.
-- P 채택: 같은 날 B ↔ P 비교(`payment-precheck-stock.md` 8-3)를 보고 사용자가 **P로 결정**했다. (2026-11-24) 결정 기록은 `intent.md` 8절 "품절 폭주 대응".
+- P 채택: 같은 날 B ↔ P 비교(`payment-precheck-stock.md` 8-3)를 보고 사용자가 **P로 결정**했다. (2026-11-24) 결정 기록은 `decisions.md` "품절 폭주 대응".
   - 비용: 결제가 커넥션 풀을 꽉 채울 만큼 몰릴 때 해피 케이스 +2~6%. 효과: 품절 상품에 몰릴 때 진 요청 응답과 다른 API 지연이 약 1/3.
 - 측정용 worktree(`wt-a`, `wt-x`, `wt-b`, `wt-p`)는 모두 지웠다. (2026-11-24) 다시 필요하면 4절 "다른 버전 띄우기".
 - 로컬 서버(`application-local.yaml`)는 `payment_p` DB를 본다. 버전별 DB `payment_x`/`payment_a`/`payment_b`/`payment_p`는 남아 있다. (측정 데이터, 지울 때만 승인)
 
 **사용자 결정·작성 대기**
-- `intent.md` 8절 이유 칸: "같은 키 + 다른 금액 재요청", "품절 폭주 대응", "보상 취소 실패", "`payment` 컬럼" 등 `(사용자 작성)`으로 남은 줄
+- `decisions.md` 이유 칸: "같은 키 + 다른 금액 재요청", "품절 폭주 대응", "보상 취소 실패", "`payment` 컬럼" 등 `(사용자 작성)`으로 남은 줄
 - `payment-precheck-stock.md` 8-3에는 "P로 결정"이라는 결론 문장이 아직 없다. (넣을지는 사용자가 정한다)
 - 로컬 `feat/08` 브랜치: squash merge라 `git branch -d`로 안 지워질 수 있다. `-D`는 승인 필요.
 

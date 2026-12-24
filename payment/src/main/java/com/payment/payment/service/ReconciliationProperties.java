@@ -10,7 +10,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 
 /**
- * 결제·취소 대사 설정. (phase-04 4-4, {@code intent.md} 8절)
+ * 결제·취소 대사 설정. (phase-04 4-4, {@code decisions.md} "만료·대사 기준 시간 N")
  * <b>모든 값은 운영 근거 없는 초기값이다.</b> 회차 로그를 보고 조정한다.
  *
  * @param threshold                    상태가 된 지({@code updated_at}) 이만큼 지난 건만 대상. 짧게 잡았다가 틀리면 늦게 처리된 승인을 FAILED로 확정한다
